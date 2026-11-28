@@ -43,15 +43,15 @@ Like running a PICO-8 cart on a custom player.
 4. **PSP runtime** - same core, PSP backends:
    - video: sceGu, 480x272 (scale/crop native res; maybe 1:1 if res fits), no CRT shader.
    - audio: sceAudio + tremor/stb_vorbis, pre-converted lower-rate OGG/ADPCM.
-   - input: map mouse-driven aiming to analog nub + buttons (virtual cursor). Biggest UX design item.
-   - Lua: PUC Lua 5.1 + bitop shim (LuaJIT JIT unusable on Allegrex; game expects 5.1 semantics). Doubles = softfloat-ish cost on Allegrex (FPU single only) -> profile; fallback float LUA_NUMBER only if safe.
+   - input: game already has full gamepad mode (code/gamepad.lua, console glyph art) -> map PSP buttons as a controller; `ctrlr("type")` -> pick PS-style glyphs. Mouse/virtual cursor not needed.
+   - Lua: code uses BOTH `goto` (5.2+) and `setfenv/getfenv` (5.1 only) -> LuaJIT semantics. Options: (a) pspdev Lua 5.4 + setfenv shim via debug lib + `bit` table shim; (b) PUC 5.1 + rewrite 2 gotos (grid.lua:107, code.lua:6669). Pick (a) first. Doubles cost on Allegrex (FPU single only) -> profile.
 5. **Asset pipeline** - repack to PSP-friendly format: indexed/4444 textures, swizzled, VRAM budget 2 MB; audio 22-32 kHz mono/stereo; streaming music from MS.
    RAM budget: target PSP Street E1000 (64 MB, ARK CFW) -> ~52 MB user. Test in PPSSPPHeadless (/usr/local/bin).
 6. **Perf + controls polish**, saves to `ms0:/PSP/SAVEDATA`, EBOOT.PBP packaging.
 
 ## Known limits / risks
-- 82 MB assets vs 32/64 MB RAM -> streaming + recompression mandatory.
-- Mouse aiming -> nub cursor; UI hit-tests may need tweaks in Lua.
+- 95 MB unpacked (76 MB audio, 16 MB CJK fonts, gfx only 164 KB) vs 64 MB RAM -> stream music, compress sfx (ADPCM/VAG), pre-bake Latin font atlases, CJK optional.
+- Controls: gamepad path exists in Lua; only glyph/button-count mapping (PSP has no L2/R2/L3/R3, 1 stick).
 - Steam/Discord calls -> stub.
 - Lua perf on 333 MHz MIPS; GC pauses.
 - Lua 5.4 in pspdev is wrong version -> build 5.1 (or LuaJIT interpreter-only, -DLUAJIT_DISABLE_JIT, if it builds for psp mips soft-float).
