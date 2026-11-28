@@ -1,0 +1,5 @@
+extracted/
+*.sgr
+*.PBP
+build/
+__pycache__/
