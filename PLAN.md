@@ -11,6 +11,23 @@ Never redistribute game assets/code. Everything extracted stays local (`extracte
 - `lang/*.txt` plaintext. `save/*.sav` binary.
 - Bundled bitmap fonts (pico 4/6/8px) embedded as hex strings in exe.
 
+## data.sgr format (SOLVED, `tools/sgr_unpack.py`)
+- Loader: exe `FUN_004aa050` (fopen/fread) -> `FUN_0049d550` decrypt -> miniz uncompress.
+- Cipher: seed = BE u32(last 4 bytes) ^ 0x550f0f55 -> xorshift-variant PRNG (`FUN_004181a0`/`FUN_004181f0`),
+  skip `next()&0xf` outputs, XOR **even offsets only** with low byte. Trailing 4 bytes dropped.
+- Outer: [u32 BE rawsize][zlib]. Inner: 3x [u16 BE len][str] (title, author, main=`code.lua`),
+  then entries [u16 len][name][u8 flag][u32 BE size][data]; each entry re-encrypted same scheme.
+  flag=1 -> glob listing (`assets/gfx/*.png` etc).
+- Contents: 279 entries. **Plain Lua source** (~29.7k lines, 27 files incl. `../../libs/*.lua`, `../../punkcake/*`),
+  22 indexed PNGs (164 KB total!), 194 WAV (16-bit mono 22 kHz, 31 MB), 27 OGG music (45 MB), 6 TTF (16 MB, mostly CJK), 2 shaders.
+- **Native res 320x180 @ 60 fps** (`MCW/MCH` in code/data.lua) -> PSP 1.5x = 480x270.
+- Engine API used: ~125 funcs, list in `extracted/api_census.txt` (regen: `tools/api_census.py`).
+  PICO-8-like (spr/pset/rectfill/btn/sfx/music/fillp/palt) + surfaces (newsrf/target), banks (newbnk/bget/bset),
+  TTF fonts (newfnt/fntspec), blend modes, shader params, gif recording, steam/fs helpers.
+
+## Ghidra
+`tools/ghidra/run.sh <out.c> <depth> <"string" | @addr | ^addr(callers)>` - decompile via headless on saved project `ghidra_proj/`.
+
 ## Strategy
 Don't port the exe. **Reimplement the Sugar runtime on PSP** and run the original Lua game code on it.
 Like running a PICO-8 cart on a custom player.

@@ -1,5 +1,5 @@
 // Decompile functions referencing given strings (and their callees to depth N).
-// Args: <outfile> <depth> <substring>...
+// Args: <outfile> <depth> <substring | @addr (func) | ^addr (its callers)>...
 // @category SK
 import ghidra.app.script.GhidraScript;
 import ghidra.app.decompiler.*;
@@ -32,11 +32,17 @@ public class DumpRefs extends GhidraScript {
         di = new DecompInterface();
         di.openProgram(currentProgram);
         Listing l = currentProgram.getListing();
+        for (int i = 2; i < a.length; i++)
+            if (a[i].startsWith("@")) dump(getFunctionAt(toAddr(a[i].substring(1))), depth, "requested");
+            else if (a[i].startsWith("^")) {
+                Function t = getFunctionAt(toAddr(a[i].substring(1)));
+                for (Function c : t.getCallingFunctions(monitor)) dump(c, depth, "caller of " + t.getName());
+            }
         for (Data d : l.getDefinedData(true)) {
             if (!d.hasStringValue()) continue;
             String s = String.valueOf(d.getValue());
             for (int i = 2; i < a.length; i++) {
-                if (!s.contains(a[i])) continue;
+                if (a[i].startsWith("@") || a[i].startsWith("^") || !s.contains(a[i])) continue;
                 out.println("// STRING \"" + s.replace("\n", "\\n") + "\" @ " + d.getAddress());
                 for (Reference ref : getReferencesTo(d.getAddress())) {
                     Function f = getFunctionContaining(ref.getFromAddress());
