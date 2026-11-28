@@ -16,4 +16,8 @@ void host_register(const luaL_Reg *fns);
 /* modules */
 void api_misc_register(lua_State *L);
 void api_fs_register(lua_State *L);
+void api_gfx_register(lua_State *L);
+void api_spr_register(lua_State *L);
+void api_time_register(lua_State *L);
+void api_input_register(lua_State *L);
 #endif

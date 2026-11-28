@@ -15,7 +15,8 @@ endif()
 file(GLOB RT_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 add_executable(sugar ${RT_SRC})
 find_package(ZLIB REQUIRED)
-target_link_libraries(sugar lua52 ZLIB::ZLIB m)
+find_package(PNG REQUIRED)
+target_link_libraries(sugar lua52 PNG::PNG ZLIB::ZLIB m)
 target_compile_options(sugar PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # plain interpreter with our Lua patches, for tests

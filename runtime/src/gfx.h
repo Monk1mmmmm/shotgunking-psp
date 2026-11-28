@@ -3,10 +3,14 @@
 #define GFX_H
 #include <stdint.h>
 
+typedef struct Grid { int cw, ch, ox, oy, cols, rows, count; } Grid;
+
 typedef struct Surface {
     int w, h;
     uint8_t *px;          /* w*h bytes */
     char name[64];
+    Grid grid;            /* grid stored with the surface (sprgrid) */
+    int protect;
 } Surface;
 
 typedef struct DrawState {
@@ -20,6 +24,8 @@ typedef struct DrawState {
     uint8_t palt[256];
     uint32_t sfillp[256];       /* hi16 pattern, lo16 color pair */
     uint8_t *blend;             /* 65536: [dst<<8 | src] */
+    Surface *sheet;
+    Grid sheet_grid, grid;      /* sheet's stored grid copy / active grid */
     int blend_identity;
 } DrawState;
 

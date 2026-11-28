@@ -11,4 +11,9 @@ const char *vfs_host_path(const char *name);
 /* writable game root (install dir equivalent: lang/, save/, settings.txt) */
 void vfs_set_root(const char *dir);
 const char *vfs_root_path(const char *rel); /* "<root>/<rel>", static buffer */
+void *vfs_read_root(const char *rel, size_t *size);  /* read from disk root */
+/* expand "dir/pre<*>suf" against archive glob listings + disk root; cb(path, capture) per match.
+   Returns match count. Without "<*>": single exact path if it exists (capture NULL). */
+typedef void (*vfs_glob_cb)(const char *path, const char *capture, void *ud);
+int vfs_glob(const char *pattern, vfs_glob_cb cb, void *ud);
 #endif

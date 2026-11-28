@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 
 static char g_data[512];
 static char g_root[512] = ".";
@@ -71,4 +72,79 @@ int vfs_exists(const char *name)
     FILE *f = fopen(vfs_host_path(name), "rb");
     if (f) fclose(f);
     return f != NULL;
+}
+
+void *vfs_read_root(const char *rel, size_t *size)
+{
+    FILE *f = fopen(vfs_root_path(rel), "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)n + 1);
+    if (buf && fread(buf, 1, (size_t)n, f) != (size_t)n) { free(buf); buf = NULL; }
+    fclose(f);
+    if (!buf) return NULL;
+    buf[n] = 0;
+    if (size) *size = (size_t)n;
+    return buf;
+}
+
+int vfs_glob(const char *pattern, vfs_glob_cb cb, void *ud)
+{
+    const char *star = strstr(pattern, "<*>");
+    if (!star) {
+        FILE *f = fopen(vfs_root_path(pattern), "rb");
+        if (f) fclose(f);
+        if (vfs_exists(pattern) || f) { cb(pattern, NULL, ud); return 1; }
+        return 0;
+    }
+    char pre[512], suf[256], key[800];
+    size_t pl = (size_t)(star - pattern);
+    if (pl >= sizeof pre) return 0;
+    memcpy(pre, pattern, pl); pre[pl] = 0;
+    snprintf(suf, sizeof suf, "%s", star + 3);
+    snprintf(key, sizeof key, "%s*%s", pre, suf);
+    int n = 0;
+    char seen[1024][96]; int nseen = 0;
+    size_t len;
+    char *list = vfs_read(key, &len);  /* archive listing: space-separated paths */
+    if (list) {
+        for (char *tok = strtok(list, " \n\r\t"); tok; tok = strtok(NULL, " \n\r\t")) {
+            size_t tl = strlen(tok), sl = strlen(suf);
+            if (tl < pl + sl || strncmp(tok, pre, pl) || strcmp(tok + tl - sl, suf)) continue;
+            char cap[256];
+            size_t cl = tl - pl - sl;
+            if (cl >= sizeof cap) continue;
+            memcpy(cap, tok + pl, cl); cap[cl] = 0;
+            if (nseen < 1024) snprintf(seen[nseen++], 96, "%s", cap);
+            cb(tok, cap, ud); n++;
+        }
+        free(list);
+    }
+    /* disk: directory part of prefix */
+    char dir[512]; const char *slash = strrchr(pre, '/');
+    size_t dl = slash ? (size_t)(slash - pre) : 0;
+    memcpy(dir, pre, dl); dir[dl] = 0;
+    const char *fpre = slash ? slash + 1 : pre;
+    DIR *d = opendir(vfs_root_path(dl ? dir : "."));
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            const char *nm = e->d_name;
+            size_t nl = strlen(nm), fl = strlen(fpre), sl = strlen(suf);
+            if (nl < fl + sl || strncmp(nm, fpre, fl) || strcmp(nm + nl - sl, suf)) continue;
+            char cap[256], path[800];
+            size_t cl = nl - fl - sl;
+            if (cl >= sizeof cap) continue;
+            memcpy(cap, nm + fl, cl); cap[cl] = 0;
+            int dup = 0;
+            for (int i = 0; i < nseen; i++) if (!strcmp(seen[i], cap)) { dup = 1; break; }
+            if (dup) continue;
+            snprintf(path, sizeof path, "%s%s", pre, nm + fl);
+            cb(path, cap, ud); n++;
+        }
+        closedir(d);
+    }
+    return n;
 }

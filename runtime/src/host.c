@@ -1,5 +1,7 @@
 #include "host.h"
 #include "vfs.h"
+#include "win.h"
+#include "timing.h"
 #include "lualib.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +47,8 @@ void host_register(const luaL_Reg *fns)
     }
 }
 
+static int l_is_table(lua_State *L) { lua_pushboolean(L, lua_istable(L, 1)); return 1; }
+
 /* ---------- 5.1 env shims (only thread env 0 / no-arg used; mods sandbox unsupported) ---------- */
 static int l_getfenv(lua_State *L)
 {
@@ -85,7 +89,8 @@ static int load_vfs_chunk(lua_State *L, const char *name)
 {
     size_t n;
     char *src = vfs_read(name, &n);
-    if (!src) return luaL_error(L, "file not found: '%s'", name);
+    if (!src) src = vfs_read_root(name, &n);
+    if (!src) return luaL_error(L, "require failed: cannot find '%s'", name);
     char chunk[300];
     snprintf(chunk, sizeof chunk, "@%s", name);
     int r = luaL_loadbuffer(L, src, n, chunk);
@@ -94,20 +99,26 @@ static int load_vfs_chunk(lua_State *L, const char *name)
     return 0;
 }
 
-/* require(path): run file from game data once, cache result (GUESS until spec'd) */
+/* require(path [,once]) - system.md 2: append .lua, no caching unless once, archive then disk, returns all values */
 static int l_require(lua_State *L)
 {
-    const char *name = luaL_checkstring(L, 1);
-    lua_getfield(L, LUA_REGISTRYINDEX, "sugar_loaded");
-    lua_getfield(L, -1, name);
-    if (!lua_isnil(L, -1)) return 1;
-    lua_pop(L, 1);
+    const char *p = luaL_checkstring(L, 1);
+    size_t n = strlen(p);
+    char name[512];
+    snprintf(name, sizeof name, (n >= 4 && !strcmp(p + n - 4, ".lua")) ? "%s" : "%s.lua", p);
+    if (lua_toboolean(L, 2)) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "sugar_loaded");
+        lua_getfield(L, -1, name);
+        if (lua_toboolean(L, -1)) return 0;
+        lua_pop(L, 1);
+        lua_pushboolean(L, 1);
+        lua_setfield(L, -2, name);
+        lua_pop(L, 1);
+    }
+    lua_settop(L, 0);
     load_vfs_chunk(L, name);
-    lua_call(L, 0, 1);
-    if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_pushboolean(L, 1); }
-    lua_pushvalue(L, -1);
-    lua_setfield(L, -3, name);
-    return 1;
+    lua_call(L, 0, LUA_MULTRET);
+    return lua_gettop(L);
 }
 
 static int run_host_file(lua_State *L, const char *path)
@@ -151,13 +162,15 @@ static int run_prelude_dir(lua_State *L, const char *dir, int nargs_start, int a
 
 static void register_natives(lua_State *L, int nargs_start, int argc, char **argv)
 {
+    (void)nargs_start; (void)argc; (void)argv;
     register_stubs(L);
     lua_pushcfunction(L, l_require); lua_setglobal(L, "require");
     api_misc_register(L);
     api_fs_register(L);
-    lua_newtable(L);
-    for (int i = nargs_start, k = 1; i < argc; i++, k++) { lua_pushstring(L, argv[i]); lua_rawseti(L, -2, k); }
-    lua_setglobal(L, "EXE_ARGS");
+    api_gfx_register(L);
+    api_spr_register(L);
+    api_time_register(L);
+    api_input_register(L);
 }
 
 int host_init(int argc, char **argv)
@@ -172,9 +185,12 @@ int host_init(int argc, char **argv)
         else if (!strcmp(argv[i], "--")) { nargs_start = i + 1; break; }
     }
     vfs_init(data);
+    win_init();
+    time_reset();
 
     lua_State *L = G_L = luaL_newstate();
     luaL_openlibs(L);
+    lua_pushcfunction(L, l_is_table); lua_setglobal(L, "is_table");
     luaL_requiref(L, "bit", luaopen_bit, 1);
     lua_pop(L, 1);
     lua_pushcfunction(L, l_getfenv); lua_setglobal(L, "getfenv");
@@ -184,13 +200,19 @@ int host_init(int argc, char **argv)
 
     if (run_prelude_dir(L, prelude, nargs_start, argc, argv)) return -1;
 
-    /* _S: snapshot of the Sugar API after prelude (GUESS: shallow copy of globals) */
+    /* final engine chunk (system.md 1.2.6) */
+    if (luaL_dostring(L, "init_rng() init_rng=nil _S={} _O={} for k,v in pairs(_G) do "
+                         "if sub(k,1,3)=='_o_' then _O[sub(k,4)]=v _G[k]=nil else _S[k]=v end end")) {
+        fprintf(stderr, "[lua error] final chunk: %s\n", lua_tostring(L, -1));
+        return -1;
+    }
     lua_newtable(L);
-    lua_pushglobaltable(L);
-    lua_pushnil(L);
-    while (lua_next(L, -2)) { lua_pushvalue(L, -2); lua_insert(L, -2); lua_rawset(L, -5); }
-    lua_pop(L, 1);
-    lua_setglobal(L, "_S");
+    for (int i = 0; i < argc; i++) {
+        if (i > 0 && i < nargs_start) continue;
+        lua_pushstring(L, argv[i]);
+        lua_rawseti(L, -2, i == 0 ? 0 : i - nargs_start + 1);
+    }
+    lua_setglobal(L, "EXE_ARGS");
 
     lua_getglobal(L, "require");
     lua_pushstring(L, main_file);

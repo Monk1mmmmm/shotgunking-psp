@@ -1,0 +1,70 @@
+/* Headless platform: no window; dumps composed frames to PNG when requested. */
+#include "plat.h"
+#include "win.h"
+#include "pngout.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static int g_frame, g_dump_every, g_dump_first;
+static const char *g_dump_dir;
+
+void plat_headless_config(const char *dir, int every, int first) { g_dump_dir = dir; g_dump_every = every; g_dump_first = first; }
+
+void plat_present(Window *w)
+{
+    int f = g_frame++;
+    if (!g_dump_dir || g_dump_every <= 0 || f < g_dump_first || (f - g_dump_first) % g_dump_every) return;
+    Surface *s = w->screen;
+    uint8_t *rgb = malloc((size_t)s->w * s->h * 3);
+    win_compose_rgb(rgb);
+    char p[512];
+    snprintf(p, sizeof p, "%s/frame_%05d.png", g_dump_dir, f);
+    png_write_rgb(p, rgb, s->w, s->h);
+    free(rgb);
+}
+
+/* virtual clock: delay advances time, so the frame limiter yields exactly 16 ms/frame */
+#include "timing.h"
+static uint32_t g_vticks = 1000;
+uint32_t plat_ticks(void) { return g_vticks; }
+void plat_delay(uint32_t ms) { g_vticks += ms; }
+
+/* ---- input: no keyboard; optional scripted virtual pad ---- */
+#include "input.h"
+#include <string.h>
+int plat_key_from_name(const char *name) { (void)name; return 0; }
+
+/* script entries "frame:button[:len]" with button = a b x y start back lshoulder rshoulder up down left right
+   or axis rx+ rx- ry+ ry- ltrig rtrig */
+typedef struct { int frame, len; char what[16]; } Press;
+static Press g_press[256];
+static int g_npress, g_poll_frame;
+
+void plat_headless_pad(int connected) { g_in.pad.connected = connected; g_in.pad.type = "PS4"; }
+void plat_headless_press(const char *spec)
+{
+    char buf[1024];
+    snprintf(buf, sizeof buf, "%s", spec);
+    for (char *t = strtok(buf, ","); t && g_npress < 256; t = strtok(NULL, ",")) {
+        Press p = {0, 2, ""};
+        if (sscanf(t, "%d:%15[^:]:%d", &p.frame, p.what, &p.len) >= 2) g_press[g_npress++] = p;
+    }
+}
+
+void plat_poll(void)
+{
+    int f = g_poll_frame++;
+    memset(g_in.pad.btn, 0, sizeof g_in.pad.btn);
+    memset(g_in.pad.axis, 0, sizeof g_in.pad.axis);
+    static const struct { const char *n; int b; } bm[] = {
+        {"a", PB_A}, {"b", PB_B}, {"x", PB_X}, {"y", PB_Y}, {"start", PB_START}, {"back", PB_BACK},
+        {"lshoulder", PB_LSHOULDER}, {"rshoulder", PB_RSHOULDER}, {"up", PB_DUP}, {"down", PB_DDOWN},
+        {"left", PB_DLEFT}, {"right", PB_DRIGHT}, {NULL, 0}};
+    static const struct { const char *n; int a; } am[] = {
+        {"rx-", PA_RLEFT}, {"rx+", PA_RRIGHT}, {"ry-", PA_RUP}, {"ry+", PA_RDOWN}, {"ltrig", PA_LTRIG}, {"rtrig", PA_RTRIG}, {NULL, 0}};
+    for (int i = 0; i < g_npress; i++) {
+        if (f < g_press[i].frame || f >= g_press[i].frame + g_press[i].len) continue;
+        for (int k = 0; bm[k].n; k++) if (!strcmp(bm[k].n, g_press[i].what)) g_in.pad.btn[bm[k].b] = 1;
+        for (int k = 0; am[k].n; k++) if (!strcmp(am[k].n, g_press[i].what)) g_in.pad.axis[am[k].a] = 1;
+    }
+}
