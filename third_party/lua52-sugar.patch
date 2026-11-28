@@ -1,0 +1,97 @@
+--- llex.c.orig	2026-11-28 12:07:33.012246302 +0000
++++ llex.c	2026-11-28 12:07:33.098774087 +0000
+@@ -38,7 +38,8 @@
+     "end", "false", "for", "function", "goto", "if",
+     "in", "local", "nil", "not", "or", "repeat",
+     "return", "then", "true", "until", "while",
+-    "..", "...", "==", ">=", "<=", "~=", "::", "<eof>",
++    "..", "...", "==", ">=", "<=", "~=", "::",
++    "+=", "-=", "*=", "/=", "%=", "..=", "<eof>",
+     "<number>", "<name>", "<string>"
+ };
+ 
+@@ -412,6 +413,7 @@
+       }
+       case '-': {  /* '-' or '--' (comment) */
+         next(ls);
++        if (ls->current == '=') { next(ls); return TK_SUBEQ; }  /* SUGAR */
+         if (ls->current != '-') return '-';
+         /* else is a comment */
+         next(ls);
+@@ -463,6 +465,13 @@
+         if (ls->current != ':') return ':';
+         else { next(ls); return TK_DBCOLON; }
+       }
++      case '+': case '*': case '/': case '%': {  /* SUGAR: op or op= */
++        int op = ls->current;
++        next(ls);
++        if (ls->current != '=') return op;
++        next(ls);
++        return op == '+' ? TK_ADDEQ : op == '*' ? TK_MULEQ : op == '/' ? TK_DIVEQ : TK_MODEQ;
++      }
+       case '"': case '\'': {  /* short literal strings */
+         read_string(ls, ls->current, seminfo);
+         return TK_STRING;
+@@ -472,6 +481,7 @@
+         if (check_next(ls, ".")) {
+           if (check_next(ls, "."))
+             return TK_DOTS;   /* '...' */
++          else if (check_next(ls, "=")) return TK_CATEQ;  /* SUGAR: '..=' */
+           else return TK_CONCAT;   /* '..' */
+         }
+         else if (!lisdigit(ls->current)) return '.';
+--- llex.h.orig	2026-11-28 12:07:33.025507287 +0000
++++ llex.h	2026-11-28 12:07:33.098431395 +0000
+@@ -26,7 +26,9 @@
+   TK_GOTO, TK_IF, TK_IN, TK_LOCAL, TK_NIL, TK_NOT, TK_OR, TK_REPEAT,
+   TK_RETURN, TK_THEN, TK_TRUE, TK_UNTIL, TK_WHILE,
+   /* other terminal symbols */
+-  TK_CONCAT, TK_DOTS, TK_EQ, TK_GE, TK_LE, TK_NE, TK_DBCOLON, TK_EOS,
++  TK_CONCAT, TK_DOTS, TK_EQ, TK_GE, TK_LE, TK_NE, TK_DBCOLON,
++  TK_ADDEQ, TK_SUBEQ, TK_MULEQ, TK_DIVEQ, TK_MODEQ, TK_CATEQ,  /* SUGAR: compound assignment */
++  TK_EOS,
+   TK_NUMBER, TK_NAME, TK_STRING
+ };
+ 
+--- lparser.c.orig	2026-11-28 12:07:33.031403348 +0000
++++ lparser.c	2026-11-28 12:07:33.100317902 +0000
+@@ -1477,12 +1477,38 @@
+ }
+ 
+ 
++/* SUGAR: `v op= e` for locals, upvalues and globals (v = v op (e)) */
++static int compound_op (int tk) {
++  switch (tk) {
++    case TK_ADDEQ: return OPR_ADD;  case TK_SUBEQ: return OPR_SUB;
++    case TK_MULEQ: return OPR_MUL;  case TK_DIVEQ: return OPR_DIV;
++    case TK_MODEQ: return OPR_MOD;  case TK_CATEQ: return OPR_CONCAT;
++    default: return -1;
++  }
++}
++
++static void compound_assign (LexState *ls, expdesc *v, BinOpr op) {
++  FuncState *fs = ls->fs;
++  int line = ls->linenumber;
++  expdesc lhs = *v, rhs;
++  check_condition(ls, v->k == VLOCAL || v->k == VUPVAL ||
++                  (v->k == VINDEXED && v->u.ind.vt == VUPVAL && ISK(v->u.ind.idx)),
++                  "compound assignment only supported on simple variables");
++  luaX_next(ls);
++  luaK_infix(fs, op, &lhs);
++  expr(ls, &rhs);
++  luaK_posfix(fs, op, &lhs, &rhs, line);
++  luaK_storevar(fs, v, &lhs);
++}
++
+ static void exprstat (LexState *ls) {
+   /* stat -> func | assignment */
+   FuncState *fs = ls->fs;
+   struct LHS_assign v;
+   suffixedexp(ls, &v.v);
+-  if (ls->t.token == '=' || ls->t.token == ',') { /* stat -> assignment ? */
++  if (compound_op(ls->t.token) >= 0)
++    compound_assign(ls, &v.v, (BinOpr)compound_op(ls->t.token));
++  else if (ls->t.token == '=' || ls->t.token == ',') { /* stat -> assignment ? */
+     v.prev = NULL;
+     assignment(ls, &v, 1);
+   }

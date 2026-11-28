@@ -3,4 +3,4 @@ extracted/
 *.PBP
 build/
 __pycache__/
-ghidra_proj/
+ghidra_proj*/

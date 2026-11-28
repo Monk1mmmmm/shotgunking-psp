@@ -1,0 +1,19 @@
+/* Lua host: state, Sugar prelude, API registration, game callbacks. */
+#ifndef HOST_H
+#define HOST_H
+#include "lua.h"
+#include "lauxlib.h"
+
+extern lua_State *G_L;
+
+int  host_init(int argc, char **argv);  /* create state, register API, run prelude + main file */
+int  host_call_global(const char *fn);  /* call _init/_update/_draw if defined; 0 ok, -1 error */
+void host_shutdown(void);
+
+/* registration helper for API modules: overrides stubs */
+void host_register(const luaL_Reg *fns);
+
+/* modules */
+void api_misc_register(lua_State *L);
+void api_fs_register(lua_State *L);
+#endif
