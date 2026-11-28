@@ -29,7 +29,7 @@ Like running a PICO-8 cart on a custom player.
    - input: map mouse-driven aiming to analog nub + buttons (virtual cursor). Biggest UX design item.
    - Lua: PUC Lua 5.1 + bitop shim (LuaJIT JIT unusable on Allegrex; game expects 5.1 semantics). Doubles = softfloat-ish cost on Allegrex (FPU single only) -> profile; fallback float LUA_NUMBER only if safe.
 5. **Asset pipeline** - repack to PSP-friendly format: indexed/4444 textures, swizzled, VRAM budget 2 MB; audio 22-32 kHz mono/stereo; streaming music from MS.
-   RAM budget: 24 MB user (PSP-1000) / ~52 MB (2000+, prefer target).
+   RAM budget: target PSP Street E1000 (64 MB, ARK CFW) -> ~52 MB user. Test in PPSSPPHeadless (/usr/local/bin).
 6. **Perf + controls polish**, saves to `ms0:/PSP/SAVEDATA`, EBOOT.PBP packaging.
 
 ## Known limits / risks
