@@ -110,7 +110,9 @@ int vfs_glob(const char *pattern, vfs_glob_cb cb, void *ud)
     size_t len;
     char *list = vfs_read(key, &len);  /* archive listing: space-separated paths */
     if (list) {
-        for (char *tok = strtok(list, " \n\r\t"); tok; tok = strtok(NULL, " \n\r\t")) {
+        for (size_t i = 0; i < len; i++) if (!list[i]) list[i] = ' '; /* listing is NUL-separated */
+        char *sv = NULL;
+        for (char *tok = strtok_r(list, " \n\r\t", &sv); tok; tok = strtok_r(NULL, " \n\r\t", &sv)) {
             size_t tl = strlen(tok), sl = strlen(suf);
             if (tl < pl + sl || strncmp(tok, pre, pl) || strcmp(tok + tl - sl, suf)) continue;
             char cap[256];

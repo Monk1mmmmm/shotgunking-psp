@@ -49,16 +49,59 @@ void host_register(const luaL_Reg *fns)
 
 static int l_is_table(lua_State *L) { lua_pushboolean(L, lua_istable(L, 1)); return 1; }
 
-/* ---------- 5.1 env shims (only thread env 0 / no-arg used; mods sandbox unsupported) ---------- */
+/* ---------- 5.1 env shims on 5.2 _ENV ----------
+ * setfenv(0,t)/getfenv(0): "thread env" (registry sugar_tenv) = _ENV given to chunks loaded by require.
+ * getfenv()/getfenv(n): _ENV upvalue of the function at level n (default 1).
+ * setfenv(f,t): rebinds f's _ENV upvalue to a private cell holding t (doesn't touch siblings). */
+static int find_env_upval(lua_State *L, int fidx)
+{
+    const char *nm;
+    for (int i = 1; (nm = lua_getupvalue(L, fidx, i)); i++) {
+        lua_pop(L, 1);
+        if (!strcmp(nm, "_ENV")) return i;
+    }
+    return 0;
+}
+static void push_tenv(lua_State *L)
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, "sugar_tenv");
+    if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_pushglobaltable(L); }
+}
 static int l_getfenv(lua_State *L)
 {
-    lua_pushglobaltable(L);
+    if (lua_isfunction(L, 1)) lua_pushvalue(L, 1);
+    else {
+        int lvl = (int)luaL_optinteger(L, 1, 1);
+        if (lvl == 0) { push_tenv(L); return 1; }
+        lua_Debug ar;
+        if (!lua_getstack(L, lvl, &ar)) return luaL_argerror(L, 1, "invalid level");
+        lua_getinfo(L, "f", &ar);
+    }
+    int fi = lua_gettop(L), up = lua_iscfunction(L, fi) ? 0 : find_env_upval(L, fi);
+    if (up) lua_getupvalue(L, fi, up); else push_tenv(L);
     return 1;
 }
 static int l_setfenv(lua_State *L)
 {
-    static int warned;
-    if (!warned++) fprintf(stderr, "[warn] setfenv ignored (mod sandbox unsupported)\n");
+    luaL_checktype(L, 2, LUA_TTABLE);
+    if (lua_isnumber(L, 1)) {
+        int lvl = (int)lua_tointeger(L, 1);
+        if (lvl == 0) { lua_pushvalue(L, 2); lua_setfield(L, LUA_REGISTRYINDEX, "sugar_tenv"); return 0; }
+        lua_Debug ar;
+        if (!lua_getstack(L, lvl, &ar)) return luaL_argerror(L, 1, "invalid level");
+        lua_getinfo(L, "f", &ar);
+        lua_replace(L, 1);
+    }
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    int up = lua_iscfunction(L, 1) ? 0 : find_env_upval(L, 1);
+    if (up) {
+        /* fresh 1-upvalue closure as the cell */
+        luaL_loadstring(L, "return _ENV");
+        lua_pushvalue(L, 2);
+        lua_setupvalue(L, -2, 1);
+        lua_upvaluejoin(L, 1, up, -1, 1);
+        lua_pop(L, 1);
+    }
     lua_settop(L, 1);
     return 1;
 }
@@ -96,6 +139,8 @@ static int load_vfs_chunk(lua_State *L, const char *name)
     int r = luaL_loadbuffer(L, src, n, chunk);
     free(src);
     if (r) return lua_error(L);
+    push_tenv(L);
+    lua_setupvalue(L, -2, 1);
     return 0;
 }
 
