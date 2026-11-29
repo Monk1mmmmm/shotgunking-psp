@@ -42,20 +42,21 @@ void plat_present(Window *w)
         g_wav_frames += (uint32_t)n;
     }
     if (!g_dump_dir || g_dump_every <= 0 || f < g_dump_first || (f - g_dump_first) % g_dump_every) return;
-    Surface *s = w->screen;
-    uint8_t *rgb = malloc((size_t)s->w * s->h * 3);
-    win_compose_rgb(rgb);
+    int SW, SH;
+    win_compose_size(&SW, &SH);
+    uint8_t *rgb = malloc((size_t)SW * SH * 3);
+    win_compose_rgb_at(rgb, SW, SH);
     char p[512];
     snprintf(p, sizeof p, "%s/frame_%05d.png", g_dump_dir, f);
     if (g_zoom > 1) {
-        int Z = g_zoom, W = s->w * Z, H = s->h * Z;
+        int Z = g_zoom, W = SW * Z, H = SH * Z;
         uint8_t *big = malloc((size_t)W * H * 3);
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++)
-                memcpy(big + ((size_t)y * W + x) * 3, rgb + ((size_t)(y / Z) * s->w + x / Z) * 3, 3);
+                memcpy(big + ((size_t)y * W + x) * 3, rgb + ((size_t)(y / Z) * SW + x / Z) * 3, 3);
         png_write_rgb(p, big, W, H);
         free(big);
-    } else png_write_rgb(p, rgb, s->w, s->h);
+    } else png_write_rgb(p, rgb, SW, SH);
     free(rgb);
 }
 

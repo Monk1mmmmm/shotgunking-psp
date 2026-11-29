@@ -100,6 +100,17 @@ static int l_newfnt(lua_State *L)
     if (n == 3) {
         const char *a2 = luaL_tolstring(L, 2, NULL); lua_pop(L, 1);
         if (ends(a2, ".png")) f = font_from_png(a1, a2, luaL_checkstring(L, 3), 1);
+        else if (ends(a2, ".hexfnt")) {  /* port extension: host file with a hex font string */
+            FILE *fp = fopen(a2, "rb");
+            if (fp) {
+                fseek(fp, 0, SEEK_END); long sz = ftell(fp); fseek(fp, 0, SEEK_SET);
+                char *buf = malloc((size_t)sz + 1);
+                size_t got = fread(buf, 1, (size_t)sz, fp); buf[got] = 0; fclose(fp);
+                while (got && (buf[got - 1] == '\n' || buf[got - 1] == '\r')) buf[--got] = 0;
+                f = font_from_hex(a1, buf);
+                free(buf);
+            } else fprintf(stderr, "[error] Couldn't open font '%s'\n", a2);
+        }
         else if (ends(a2, ".ttf") || ends(a2, ".otf")) f = font_from_ttf(a1, a2, R(L, 3));
         else {
             char nm[64]; base_name(a1, nm, sizeof nm);

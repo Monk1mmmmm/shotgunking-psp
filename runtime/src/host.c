@@ -223,11 +223,14 @@ static void register_natives(lua_State *L, int nargs_start, int argc, char **arg
 int host_init(int argc, char **argv)
 {
     const char *data = "extracted/data", *prelude = "extracted/exe_lua", *main_file = "code.lua";
+    const char *patches[8]; int npatch = 0;   /* platform Lua patches, run after the main chunk */
     int nargs_start = argc;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
         else if (!strcmp(argv[i], "--prelude") && i + 1 < argc) prelude = argv[++i];
         else if (!strcmp(argv[i], "--main") && i + 1 < argc) main_file = argv[++i];
+        else if (!strcmp(argv[i], "--patch") && i + 1 < argc && npatch < 8) patches[npatch++] = argv[++i];
+        else if (!strcmp(argv[i], "--psp") && npatch < 8) patches[npatch++] = "runtime/lua/psp.lua";
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) vfs_set_root(argv[++i]);
         else if (!strcmp(argv[i], "--")) { nargs_start = i + 1; break; }
     }
@@ -263,7 +266,9 @@ int host_init(int argc, char **argv)
 
     lua_getglobal(L, "require");
     lua_pushstring(L, main_file);
-    return pcall_tb(L, 1, 0) ? -1 : 0;
+    if (pcall_tb(L, 1, 0)) return -1;
+    for (int i = 0; i < npatch; i++) if (run_host_file(L, patches[i])) return -1;
+    return 0;
 }
 
 int host_call_global(const char *fn)

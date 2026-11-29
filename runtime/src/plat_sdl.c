@@ -12,7 +12,7 @@
 static SDL_Window *g_win;
 static SDL_Renderer *g_ren;
 static SDL_Texture *g_tex;
-static int g_tw, g_th, g_quit, g_inited;
+static int g_tw, g_th, g_quit, g_inited, g_win_screen_w;
 static SDL_Gamepad *g_pad;
 static SDL_AudioStream *g_aud;
 #define SC_ANY SDL_SCANCODE_COUNT           /* "k:anypress" */
@@ -73,10 +73,12 @@ void plat_present(Window *w)
 {
     plat_init();
     Surface *s = w->screen;
+    g_win_screen_w = s->w;
     if (!g_win) {
         int sc = w->scale > 0 ? (int)w->scale : 3;
         if (sc < 3) sc = 3;
-        if (!SDL_CreateWindowAndRenderer(w->name[0] ? w->name : "Sugar", s->w * sc, s->h * sc, SDL_WINDOW_RESIZABLE, &g_win, &g_ren)) {
+        int ww = WIN_PSP ? 960 : s->w * sc, wh = WIN_PSP ? 544 : s->h * sc;
+        if (!SDL_CreateWindowAndRenderer(w->name[0] ? w->name : "Sugar", ww, wh, SDL_WINDOW_RESIZABLE, &g_win, &g_ren)) {
             fprintf(stderr, "[sdl] window failed: %s\n", SDL_GetError());
             exit(1);
         }
@@ -88,7 +90,8 @@ void plat_present(Window *w)
         if (g_tex) SDL_DestroyTexture(g_tex);
         g_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, W, H);
         SDL_SetTextureScaleMode(g_tex, SDL_SCALEMODE_NEAREST);
-        SDL_SetRenderLogicalPresentation(g_ren, s->w, s->h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+        if (WIN_PSP) SDL_SetRenderLogicalPresentation(g_ren, W, H, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+        else SDL_SetRenderLogicalPresentation(g_ren, s->w, s->h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
         g_tw = W; g_th = H;
     }
     SDL_SetWindowTitle(g_win, w->name);
@@ -166,6 +169,10 @@ void plat_poll(void)
     float mx, my;
     SDL_MouseButtonFlags mb = SDL_GetMouseState(&mx, &my);
     if (g_ren) SDL_RenderCoordinatesFromWindow(g_ren, mx, my, &mx, &my);
+    if (WIN_PSP && g_win && g_win_screen_w) {   /* PSP view coords -> game pixels */
+        mx = mx * g_win_screen_w / 480.0f;
+        my = (my - 1) * g_win_screen_w / 480.0f;
+    }
     g_in.mouse_x = mx; g_in.mouse_y = my;
     g_in.mouse_moved = moved;
     g_in.mouse_btn = ((mb & SDL_BUTTON_LMASK) ? 1 : 0) | ((mb & SDL_BUTTON_RMASK) ? 2 : 0) | ((mb & SDL_BUTTON_MMASK) ? 4 : 0);
