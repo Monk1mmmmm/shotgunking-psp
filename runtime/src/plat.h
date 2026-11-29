@@ -7,6 +7,7 @@ void plat_shutdown(void);
 int  plat_is_headless(void);
 int  plat_should_quit(void);
 void plat_headless_pad(int connected);
+void plat_headless_mouse(const char *spec);
 void plat_headless_press(const char *spec);
 void plat_poll(void);
 #endif

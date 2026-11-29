@@ -88,9 +88,29 @@ void plat_headless_press(const char *spec)
     }
 }
 
+/* scripted mouse: "frame:x:y[:buttons]" (game pixels); holds until the next entry */
+typedef struct { int frame, x, y, b; } MouseEv;
+static MouseEv g_mouse[256];
+static int g_nmouse;
+void plat_headless_mouse(const char *spec)
+{
+    char buf[2048];
+    snprintf(buf, sizeof buf, "%s", spec);
+    char *sv = NULL;
+    for (char *t = strtok_r(buf, ",", &sv); t && g_nmouse < 256; t = strtok_r(NULL, ",", &sv)) {
+        MouseEv m = {0, 0, 0, 0};
+        if (sscanf(t, "%d:%d:%d:%d", &m.frame, &m.x, &m.y, &m.b) >= 3) g_mouse[g_nmouse++] = m;
+    }
+}
+
 void plat_poll(void)
 {
     int f = g_poll_frame++;
+    g_in.mouse_moved = 0;
+    for (int i = 0; i < g_nmouse; i++) {
+        if (g_mouse[i].frame == f) g_in.mouse_moved = 1;
+        if (g_mouse[i].frame <= f) { g_in.mouse_x = (float)g_mouse[i].x; g_in.mouse_y = (float)g_mouse[i].y; g_in.mouse_btn = g_mouse[i].b; }
+    }
     memset(g_in.pad.btn, 0, sizeof g_in.pad.btn);
     memset(g_in.pad.axis, 0, sizeof g_in.pad.axis);
     static const struct { const char *n; int b; } bm[] = {

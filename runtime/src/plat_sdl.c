@@ -51,6 +51,7 @@ void plat_headless_config(const char *dir, int every, int first) { (void)dir; (v
 void plat_headless_zoom(int z) { (void)z; }
 void plat_headless_wav(const char *path) { (void)path; }
 void plat_headless_pad(int connected) { (void)connected; }
+void plat_headless_mouse(const char *spec) { (void)spec; }
 void plat_headless_press(const char *spec) { (void)spec; }
 int plat_is_headless(void) { return 0; }
 int plat_should_quit(void) { return g_quit; }
