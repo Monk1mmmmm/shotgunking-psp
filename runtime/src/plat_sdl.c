@@ -151,6 +151,12 @@ void plat_poll(void)
         switch (e.type) {
         case SDL_EVENT_QUIT: g_quit = 1; break;
         case SDL_EVENT_MOUSE_MOTION: moved = 1; break;
+        case SDL_EVENT_KEY_DOWN:
+            if (e.key.scancode == SDL_SCANCODE_F2 && !e.key.repeat && WIN_PSP) {
+                WIN_PSP_NEAREST = !WIN_PSP_NEAREST;
+                fprintf(stderr, "[psp] scaler: %s\n", WIN_PSP_NEAREST ? "nearest" : "sharp-bilinear");
+            }
+            break;
         case SDL_EVENT_GAMEPAD_ADDED:
             if (!g_pad) g_pad = SDL_OpenGamepad(e.gdevice.which);
             break;

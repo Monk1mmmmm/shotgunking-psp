@@ -21,7 +21,7 @@ void win_resize_screen(int w, int h);
 void win_present(void);
 /* compose window to RGB888 at screen resolution (overlay downsampled nearest), applies flash */
 void win_compose_rgb(uint8_t *rgb);
-extern int WIN_PSP;  /* present as PSP 480x272 (sharp-bilinear + 1:1 overlay) */
+extern int WIN_PSP, WIN_PSP_NEAREST;  /* present as PSP 480x272 (sharp-bilinear + 1:1 overlay) */
 void win_compose_size(int *w, int *h);
 void win_compose_rgb_at(uint8_t *rgb, int w, int h);
 

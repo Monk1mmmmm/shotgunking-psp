@@ -55,7 +55,7 @@ void win_resize_screen(int w, int h)
 }
 
 /* ---- PSP presentation: 480x272, game image sharp-bilinear (2x nearest -> bilinear 0.75), overlay 1:1 ---- */
-int WIN_PSP;
+int WIN_PSP, WIN_PSP_NEAREST;
 #define PSP_W 480
 #define PSP_H 272
 
@@ -67,6 +67,7 @@ static void taps(Tap *tp, int out, int src)
         if (u < 0) u = 0;
         int i0 = (int)u, i1 = i0 + 1 < 2 * src ? i0 + 1 : i0;
         tp[i].s0 = i0 >> 1; tp[i].s1 = i1 >> 1; tp[i].t = (int)((u - i0) * 256 + 0.5);
+        if (WIN_PSP_NEAREST) { tp[i].s0 = tp[i].s1 = i * src / out; tp[i].t = 0; }
     }
 }
 
