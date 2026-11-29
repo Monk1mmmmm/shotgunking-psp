@@ -4,6 +4,8 @@ void plat_headless_config(const char *dir, int every, int first);
 void plat_headless_zoom(int z);
 void plat_headless_wav(const char *path);  /* mix audio 1/60 s per frame into a WAV */
 void plat_shutdown(void);
+int  plat_is_headless(void);
+int  plat_should_quit(void);
 void plat_headless_pad(int connected);
 void plat_headless_press(const char *spec);
 void plat_poll(void);

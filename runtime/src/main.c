@@ -11,7 +11,7 @@
 
 int main(int argc, char **argv)
 {
-    int frames = 60, every = 0, first = 0;
+    int frames = plat_is_headless() ? 60 : -1, every = 0, first = 0;
     const char *dump = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -27,7 +27,8 @@ int main(int argc, char **argv)
     audio_init(48000);
     if (host_init(argc, argv)) { fprintf(stderr, "boot failed\n"); return 1; }
     if (host_call_global("_init")) return 1;
-    for (int f = 0; f < frames; f++) {
+    for (int f = 0; frames < 0 || f < frames; f++) {
+        if (plat_should_quit()) break;
         plat_poll();
         input_frame_update();
         if (host_call_global("_update")) return 1;

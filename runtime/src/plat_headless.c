@@ -27,6 +27,8 @@ static void wav_header(void)
     fseek(g_wav, 0, SEEK_END);
 }
 void plat_headless_wav(const char *path) { g_wav = fopen(path, "wb"); if (g_wav) wav_header(); }
+int plat_is_headless(void) { return 1; }
+int plat_should_quit(void) { return 0; }
 void plat_shutdown(void) { if (g_wav) { wav_header(); fclose(g_wav); g_wav = NULL; } }
 
 void plat_present(Window *w)
