@@ -60,58 +60,6 @@ static void map_to_palette(Surface *s, const uint8_t *rgb, int w, int h)
     }
 }
 
-const char *HIRES_DIR = "extracted/psp/hires";
-/* 1.5x companion: <HIRES_DIR>/<file name>, must be exactly 1.5x the native size */
-static void load_hi(Surface *s, const char *path)
-{
-    const char *b = path;
-    for (const char *c = path; *c; c++) if (*c == '/' || *c == '\\') b = c + 1;
-    char hp[512];
-    snprintf(hp, sizeof hp, "%s/%s", HIRES_DIR, b);
-    FILE *f = fopen(hp, "rb");
-    if (!f) return;
-    fclose(f);
-    int w, h;
-    uint8_t *rgb = img_load_rgb_file(hp, &w, &h);
-    if (!rgb) return;
-    if (w != H0(s->w) || h != H0(s->h)) {
-        fprintf(stderr, "[warn] hi-res sheet %s is %dx%d, expected %dx%d\n", hp, w, h, H0(s->w), H0(s->h));
-        free(rgb);
-        return;
-    }
-    s->hi = surf_new(w, h);
-    map_to_palette(s->hi, rgb, w, h);
-    free(rgb);
-}
-
-#include <dirent.h>
-static void load_overrides(Surface *s, const char *path)
-{
-    const char *b = path;
-    for (const char *c = path; *c; c++) if (*c == '/' || *c == '\\') b = c + 1;
-    char dir[512];
-    snprintf(dir, sizeof dir, "%s/%.*s", HIRES_DIR, (int)(strlen(b) > 4 ? strlen(b) - 4 : strlen(b)), b);
-    DIR *d = opendir(dir);
-    if (!d) return;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        int x, y, w, h;
-        if (sscanf(e->d_name, "%d_%d_%d_%d.png", &x, &y, &w, &h) != 4) continue;
-        char fp[800];
-        snprintf(fp, sizeof fp, "%s/%s", dir, e->d_name);
-        int iw, ih;
-        uint8_t *rgb = img_load_rgb_file(fp, &iw, &ih);
-        if (!rgb) continue;
-        HiOvr *o = calloc(1, sizeof *o);
-        o->x = x; o->y = y; o->w = w; o->h = h;
-        o->img = surf_new(iw, ih);
-        map_to_palette(o->img, rgb, iw, ih);
-        free(rgb);
-        o->next = s->ovr; s->ovr = o;
-    }
-    closedir(d);
-}
-
 Surface *surf_load_png(const char *name, const char *path)
 {
     int w, h;
@@ -119,7 +67,6 @@ Surface *surf_load_png(const char *name, const char *path)
     if (!rgb) { fprintf(stderr, "[warn] Couldn't load '%s'\n", path); return NULL; }
     Surface *s = surf_create(name, w, h);
     if (s) map_to_palette(s, rgb, w, h);
-    if (s && GFX_HIRES) { load_hi(s, path); load_overrides(s, path); }
     free(rgb);
     return s;
 }
@@ -156,18 +103,6 @@ void sheet_set(Surface *s)
 
 static inline void plot_s(int x, int y, uint8_t s) { gfx_sprite_px(x, y, s); }
 
-/* ---- hi-res maps (dest native float -> source native float) ---- */
-typedef struct { double dx, dy, sx, sy, kx, ky; int fx, fy; double fw, fh; } LinMap;
-/* s = sx + (u - dx) * kx, or mirrored: s = sx + fw - (u - dx) * kx */
-static int lin_map(const void *c, double u, double v, double *sx, double *sy)
-{
-    const LinMap *m = c;
-    double a = (u - m->dx) * m->kx, b = (v - m->dy) * m->ky;
-    *sx = m->fx ? m->sx + m->fw - a : m->sx + a;
-    *sy = m->fy ? m->sy + m->fh - b : m->sy + b;
-    return 1;
-}
-
 /* spr 3-arg: one cell, clip clamp only */
 void spr_cell(unsigned n, int x, int y)
 {
@@ -184,11 +119,6 @@ void spr_cell(unsigned n, int x, int y)
     if (y < ST->cy0) { ph -= ST->cy0 - y; sy += ST->cy0 - y; y = ST->cy0; }
     if (x + pw > ST->cx1 + 1) pw = ST->cx1 + 1 - x;
     if (y + ph > ST->cy1 + 1) ph = ST->cy1 + 1 - y;
-    if (gfx_hires_ok() && pw > 0 && ph > 0) {
-        LinMap m = {x, y, sx, sy, 1, 1, 0, 0, 0, 0};
-        gfx_hires_blit(x, y, x + pw - 1, y + ph - 1, lin_map, &m, sx, sy, sx + pw, sy + ph);
-        return;
-    }
     for (int j = 0; j < ph; j++) {
         int srow = sy + j;
         if (srow < 0 || srow >= sh->h) continue;
@@ -218,11 +148,6 @@ void spr_ext(unsigned n, int x, int y, double w, double h, int fx, int fy)
     if (y < ST->cy0) { ph -= ST->cy0 - y; if (!fy) sy += ST->cy0 - y; y = ST->cy0; }
     if (x + pw > ST->cx1 + 1) { if (fx) sx += (x + pw) - (ST->cx1 + 1); pw = ST->cx1 + 1 - x; }
     if (y + ph > ST->cy1 + 1) { if (fy) sy += (y + pw) - (ST->cy1 + 1); ph = ST->cy1 + 1 - y; } /* original bug: pw */
-    if (gfx_hires_ok() && pw > 0 && ph > 0) {
-        LinMap m = {x, y, sx, sy, 1, 1, fx, fy, pw, ph};
-        gfx_hires_blit(x, y, x + pw - 1, y + ph - 1, lin_map, &m, sx, sy, sx + pw, sy + ph);
-        return;
-    }
     for (int j = 0; j < ph; j++) {
         int srow = fy ? sy + ph - 1 - j : sy + j;
         if (srow < 0 || srow >= sh->h) continue;
@@ -250,11 +175,6 @@ void sspr6(int sx, int sy, int sw, int sh_, int dx, int dy)
     if (dy < ST->cy0) { sy += ST->cy0 - dy; h -= ST->cy0 - dy; dy = ST->cy0; }
     if (sx < 0) { w += sx; dx -= sx; sx = 0; }
     if (sy < 0) { h += sy; dy -= sy; sy = 0; }
-    if (gfx_hires_ok() && w > 0 && h > 0) {
-        LinMap m = {dx, dy, sx, sy, 1, 1, 0, 0, 0, 0};
-        gfx_hires_blit(dx, dy, dx + w - 1, dy + h - 1, lin_map, &m, sx, sy, sx + w, sy + h);
-        return;
-    }
     for (int j = 0; j < h; j++) {
         const uint8_t *row = sh->px + (sy + j) * sh->w + sx;
         for (int i = 0; i < w; i++) plot_s(dx + i, dy + j, row[i]);
@@ -282,14 +202,6 @@ void sspr8(int sx, int sy, int sw, int sh_, int dx, int dy, int dw, int dh)
     else { j0 = dy < ST->cy0 ? ST->cy0 - dy : 0; if (dy + ny > ST->cy1) ny = ST->cy1 - dy + 1; }
     double stx = fabs((double)sw / dw), sty = fabs((double)sh_ / dh);
     int gx = dw < 0 ? -1 : 1, gy = dh < 0 ? -1 : 1;
-    if (gfx_hires_ok() && nx > i0 && ny > j0) {
-        /* dest pixels dx+gx*i, i in [i0,nx): source sx + i*stx */
-        int ax = gx > 0 ? dx + i0 : dx - (nx - 1), bx = gx > 0 ? dx + nx - 1 : dx - i0;
-        int ay = gy > 0 ? dy + j0 : dy - (ny - 1), by = gy > 0 ? dy + ny - 1 : dy - j0;
-        LinMap m = {gx > 0 ? dx : dx + 1, gy > 0 ? dy : dy + 1, sx, sy, stx, sty, gx < 0, gy < 0, 0, 0};
-        gfx_hires_blit(ax, ay, bx, by, lin_map, &m, sx, sy, sx + sw, sy + sh_);
-        return;
-    }
     double fy = sy + j0 * sty;
     for (int j = j0; j < ny; j++, fy += sty) {
         int ty = dy + gy * j;
@@ -317,17 +229,6 @@ double sin_t(double a) { return cos_t(0.25 - a); }
 
 /* inverse-mapped nearest rotated blit over the (clipped) bounding box of the rotated quad.
    GUESS-level parity: spec allows a 1-px fringe difference vs the exact 3-band raster. */
-typedef struct { double ox, oy, c, s, sx, sy, px, py; int iw, ih, ssx, ssy; } RotMap;
-static int rot_map(const void *ctx, double u, double v, double *sx, double *sy)
-{
-    const RotMap *m = ctx;
-    double du = (u - 0.5) - m->ox, dv = (v - 0.5) - m->oy;
-    double lx = (m->c * du + m->s * dv) / m->sx + m->px + 0.25, ly = (m->c * dv - m->s * du) / m->sy + m->py + 0.25;
-    if (lx < 0 || lx >= m->iw || ly < 0 || ly >= m->ih) return 0;
-    *sx = m->ssx + lx; *sy = m->ssy + ly;
-    return 1;
-}
-
 static void rotated_blit(int ssx, int ssy, double BW, double BH, int iw, int ih, int x, int y, double a,
                          double sx, double sy, double px, double py)
 {
@@ -350,11 +251,6 @@ static void rotated_blit(int ssx, int ssy, double BW, double BH, int iw, int ih,
     if (y1 > ST->cy1) y1 = ST->cy1;
     if (x0 < ST->cx0) x0 = ST->cx0;
     if (x1 > ST->cx1) x1 = ST->cx1;
-    if (gfx_hires_ok() && x1 >= x0 && y1 >= y0) {
-        RotMap m = {ox, oy, c, s, sx, sy, px, py, iw, ih, ssx, ssy};
-        gfx_hires_blit(x0, y0, x1, y1, rot_map, &m, ssx, ssy, ssx + iw, ssy + ih);
-        return;
-    }
     for (int Y = y0; Y <= y1; Y++)
         for (int X = x0; X <= x1; X++) {
             double du = X - ox, dv = Y - oy;

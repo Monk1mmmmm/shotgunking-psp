@@ -178,11 +178,20 @@ static int l_tri(lua_State *L)
 static int l_oval(lua_State *L) { opt_color(L, 5); gfx_oval(F(L, 1), F(L, 2), F(L, 3), F(L, 4), 0); return 0; }
 static int l_ovalfill(lua_State *L) { opt_color(L, 5); gfx_oval(F(L, 1), F(L, 2), F(L, 3), F(L, 4), 1); return 0; }
 
+/* port extension (PSP layout): psp_half(x, y) draws following calls at native size (1:1 PSP pixels)
+   around world point (x,y), which stays at its 2x position; psp_half() returns to 2x. No-op off PSP. */
+static int l_psp_half(lua_State *L)
+{
+    if (lua_isnoneornil(L, 1)) gfx_half(0, 0, 0);
+    else gfx_half(1, (int)floor(lua_tonumber(L, 1)) - ST->camx, (int)floor(lua_tonumber(L, 2)) - ST->camy);
+    return 0;
+}
+
 void api_gfx_register(lua_State *L)
 {
     (void)L;
     static const luaL_Reg fns[] = {
-        {"camera", l_camera}, {"tcamera", l_tcamera}, {"clip", l_clip}, {"color", l_color},
+        {"psp_half", l_psp_half}, {"camera", l_camera}, {"tcamera", l_tcamera}, {"clip", l_clip}, {"color", l_color},
         {"pal", l_pal}, {"palt", l_palt}, {"palette", l_palette}, {"rgb", l_rgb}, {"hsv", l_hsv},
         {"blend", l_blend}, {"fillp", l_fillp}, {"sfillp", l_sfillp}, {"cls", l_cls},
         {"pset", l_pset}, {"pget", l_pget}, {"line", l_line}, {"rect", l_rect}, {"rectfill", l_rectfill},

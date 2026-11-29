@@ -242,7 +242,7 @@ int host_init(int argc, char **argv)
         else if (!strcmp(argv[i], "--prelude") && i + 1 < argc) prelude = argv[++i];
         else if (!strcmp(argv[i], "--main") && i + 1 < argc) main_file = argv[++i];
         else if (!strcmp(argv[i], "--patch") && i + 1 < argc && npatch < 8) patches[npatch++] = argv[++i];
-        else if ((!strcmp(argv[i], "--psp") || !strcmp(argv[i], "--psp-nearest") || !strcmp(argv[i], "--psp-lores")) && npatch < 8) patches[npatch++] = "runtime/lua/psp.lua";
+        else if (!strcmp(argv[i], "--psp") && npatch < 8) patches[npatch++] = "runtime/lua/psp.lua";
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) vfs_set_root(argv[++i]);
         else if (!strcmp(argv[i], "--")) { nargs_start = i + 1; break; }
     }

@@ -32,95 +32,32 @@ void surf_free(Surface *s)
     if (!s) return;
     free(s->px);
     free(s->hpx);
-    if (s->hi) surf_free(s->hi);
-    while (s->ovr) { HiOvr *n = s->ovr->next; surf_free(s->ovr->img); free(s->ovr); s->ovr = n; }
     free(s);
 }
 
-int GFX_HIRES;
+int GFX_HIRES, HS_HALF, HS_AX, HS_AY;
 void surf_enable_hires(Surface *s)
 {
     free(s->hpx);
-    s->hw = H0(s->w); s->hh = H0(s->h);
+    s->hw = 2 * s->w; s->hh = 2 * s->h;
     s->hpx = calloc((size_t)s->hw * s->hh, 1);
 }
 
-static const HiOvr *find_ovr(const Surface *sh, int x0, int y0, int x1, int y1)
+/* half mode: anchor (target coords) keeps its 2x position, everything else is drawn 1:1 around it.
+   Native clipping is opened up meanwhile (the art covers less screen than its native coordinates say);
+   writes are bounds-checked against the 2x buffer. */
+static int g_saved_clip[4];
+void gfx_half(int on, int ax, int ay)
 {
-    for (const HiOvr *o = sh->ovr; o; o = o->next)
-        if (o->x == x0 && o->y == y0 && o->x + o->w == x1 && o->y + o->h == y1) return o;
-    return NULL;
-}
-
-/* override: whole source rect replaced by a hand-made image; dest covers floor(1.5*x0)..ceil(1.5*(x1+1)) */
-static void ovr_blit(const HiOvr *o, int x0, int y0, int x1, int y1, HiMap map, const void *ctx)
-{
-    Surface *T = ST->target, *I = o->img;
-    int hx0 = H0(x0), hx1 = (3 * (x1 + 1) + 1) >> 1, hy0 = H0(y0), hy1 = (3 * (y1 + 1) + 1) >> 1;
-    int cx1 = H0(ST->cx1 + 1), cy1 = H0(ST->cy1 + 1);
-    if (hx1 > cx1) hx1 = cx1;
-    if (hy1 > cy1) hy1 = cy1;
-    if (hx0 < H0(ST->cx0)) hx0 = H0(ST->cx0);
-    if (hy0 < H0(ST->cy0)) hy0 = H0(ST->cy0);
-    /* map the dest span onto the image span: corners of the dest rect -> source rect corners */
-    double ax, ay, bx, by;
-    map(ctx, x0, y0, &ax, &ay);                 /* source at dest top-left corner */
-    map(ctx, x1 + 1, y1 + 1, &bx, &by);         /* source at dest bottom-right corner */
-    int dw = ((3 * (x1 + 1) + 1) >> 1) - H0(x0), dh = ((3 * (y1 + 1) + 1) >> 1) - H0(y0);
-    for (int hy = hy0; hy < hy1; hy++) {
-        double fy = (hy - H0(y0) + 0.5) / dh;    /* 0..1 across the dest rect */
-        double sy = ay + (by - ay) * fy;         /* source coordinate (handles flips) */
-        int iy = (int)floor((sy - o->y) / o->h * I->h);
-        if (iy < 0) iy = 0;
-        if (iy >= I->h) iy = I->h - 1;
-        uint8_t *row = T->hpx + (size_t)hy * T->hw;
-        int ny = (2 * hy) / 3;
-        for (int hx = hx0; hx < hx1; hx++) {
-            double fx = (hx - H0(x0) + 0.5) / dw;
-            double sx = ax + (bx - ax) * fx;
-            int ix = (int)floor((sx - o->x) / o->w * I->w);
-            if (ix < 0) ix = 0;
-            if (ix >= I->w) ix = I->w - 1;
-            int c = gfx_sprite_color((2 * hx) / 3, ny, I->px[iy * I->w + ix]);
-            if (c < 0) continue;
-            row[hx] = ST->blend[(row[hx] << 8) | c];
-        }
+    if (on && !HS_HALF) {
+        g_saved_clip[0] = ST->cx0; g_saved_clip[1] = ST->cx1; g_saved_clip[2] = ST->cy0; g_saved_clip[3] = ST->cy1;
+        ST->cx0 = ST->cy0 = -4096; ST->cx1 = ST->cy1 = 8192;
     }
-}
-
-void gfx_hires_blit(int x0, int y0, int x1, int y1, HiMap map, const void *ctx, int srx0, int sry0, int srx1, int sry1)
-{
-    const HiOvr *o = ST->sheet->ovr ? find_ovr(ST->sheet, srx0, sry0, srx1, sry1) : NULL;
-    double t0, t1;
-    if (o && map(ctx, x0, y0, &t0, &t1) && map(ctx, x1 + 1, y1 + 1, &t0, &t1)) {   /* not for rotations */
-        ovr_blit(o, x0, y0, x1, y1, map, ctx);
-        return;
+    if (!on && HS_HALF) {
+        ST->cx0 = g_saved_clip[0]; ST->cx1 = g_saved_clip[1]; ST->cy0 = g_saved_clip[2]; ST->cy1 = g_saved_clip[3];
     }
-    if (!ST->sheet->hi) return;
-    Surface *T = ST->target, *H = ST->sheet->hi;
-    int hx0 = H0(x0), hx1 = H0(x1 + 1), hy0 = H0(y0), hy1 = H0(y1 + 1);
-    int lx0 = H0(srx0), lx1 = H0(srx1) - 1, ly0 = H0(sry0), ly1 = H0(sry1) - 1;   /* hi src clamp */
-    if (lx0 < 0) lx0 = 0;
-    if (ly0 < 0) ly0 = 0;
-    if (lx1 >= H->w) lx1 = H->w - 1;
-    if (ly1 >= H->h) ly1 = H->h - 1;
-    for (int hy = hy0; hy < hy1; hy++) {
-        double v = (hy + 0.5) / 1.5;
-        int ny = (2 * hy) / 3;
-        uint8_t *row = T->hpx + (size_t)hy * T->hw;
-        for (int hx = hx0; hx < hx1; hx++) {
-            double sx, sy;
-            if (!map(ctx, (hx + 0.5) / 1.5, v, &sx, &sy)) continue;
-            int ix = (int)floor(sx * 1.5), iy = (int)floor(sy * 1.5);
-            if (ix < lx0) ix = lx0;
-            if (ix > lx1) ix = lx1;
-            if (iy < ly0) iy = ly0;
-            if (iy > ly1) iy = ly1;
-            int c = gfx_sprite_color((2 * hx) / 3, ny, H->px[iy * H->w + ix]);
-            if (c < 0) continue;
-            row[hx] = ST->blend[(row[hx] << 8) | c];
-        }
-    }
+    HS_HALF = on && ST->target->hpx;
+    HS_AX = ax; HS_AY = ay;
 }
 
 static double oklab_L(uint32_t c)
@@ -197,11 +134,7 @@ void gfx_plot(int x, int y)
         c = ST->drawpal[ST->col2];
     } else c = ST->drawpal[ST->col1];
     Surface *T = ST->target;
-    if (T->hpx) {
-        for (int yy = H0(y); yy < H0(y + 1); yy++)
-            for (int xx = H0(x); xx < H0(x + 1); xx++) { uint8_t *p = &T->hpx[yy * T->hw + xx]; *p = ST->blend[(*p << 8) | c]; }
-        return;
-    }
+    if (T->hpx) { gfx_hblock(T, x, y, c, ST->blend); return; }
     uint8_t *p = &T->px[y * T->w + x];
     *p = ST->blend[(*p << 8) | c];
 }
@@ -219,8 +152,11 @@ void gfx_hline(int y, int x0, int x1)
     if (ST->fillp == 0 && ST->blend_identity) {
         Surface *T = ST->target;
         if (T->hpx) {
-            for (int yy = H0(y); yy < H0(y + 1); yy++)
-                memset(&T->hpx[yy * T->hw + H0(x0)], ST->drawpal[ST->col1], (size_t)(H0(x1 + 1) - H0(x0)));
+            int a = HX(x0), b = HX(x1 + 1);
+            if (a < 0) a = 0;
+            if (b > T->hw) b = T->hw;
+            for (int yy = HY(y); yy < HY(y + 1); yy++)
+                if (yy >= 0 && yy < T->hh && b > a) memset(&T->hpx[yy * T->hw + a], ST->drawpal[ST->col1], (size_t)(b - a));
             return;
         }
         memset(&T->px[y * T->w + x0], ST->drawpal[ST->col1], (size_t)(x1 - x0 + 1));
@@ -252,7 +188,11 @@ int gfx_pget(int x, int y)
     x -= ST->camx; y -= ST->camy;
     if (!inclip(x, y)) return 0;
     Surface *T = ST->target;
-    return T->hpx ? T->hpx[H0(y) * T->hw + H0(x)] : T->px[y * T->w + x];
+    if (T->hpx) {
+        int hx = HX(x), hy = HY(y);
+        return (hx >= 0 && hx < T->hw && hy >= 0 && hy < T->hh) ? T->hpx[hy * T->hw + hx] : 0;
+    }
+    return T->px[y * T->w + x];
 }
 
 void gfx_line(int x0, int y0, int x1, int y1)

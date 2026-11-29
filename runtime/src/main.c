@@ -20,11 +20,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--zoom") && i + 1 < argc) plat_headless_zoom(atoi(argv[++i]));
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) plat_headless_wav(argv[++i]);
-        else if (!strcmp(argv[i], "--psp")) WIN_PSP = GFX_HIRES = 1;
-        else if (!strcmp(argv[i], "--psp-lores")) WIN_PSP = 1;   /* PSP view, 320x180 scaled (no 1.5x sheets) */
-        else if (!strcmp(argv[i], "--psp-nearest")) WIN_PSP = WIN_PSP_NEAREST = 1;
+        else if (!strcmp(argv[i], "--psp")) WIN_PSP = GFX_HIRES = 1;          /* PSP: 2x buffer + runtime/lua/psp.lua */
+        else if (!strcmp(argv[i], "--psp-view")) WIN_PSP = WIN_PSP_NEAREST = 1; /* 480x272 presentation only, no patch */
         else if (!strcmp(argv[i], "--mouse") && i + 1 < argc) plat_headless_mouse(argv[++i]);
-        else if (!strcmp(argv[i], "--hires-dir") && i + 1 < argc) { extern const char *HIRES_DIR; HIRES_DIR = argv[++i]; }
         else if (!strcmp(argv[i], "--pad")) plat_headless_pad(1);
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) plat_headless_press(argv[++i]);
     }

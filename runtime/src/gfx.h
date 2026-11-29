@@ -11,17 +11,28 @@ typedef struct Surface {
     char name[64];
     Grid grid;            /* grid stored with the surface (sprgrid) */
     int protect;
-    /* PSP hi-res path (GFX_HIRES): screen keeps a 1.5x buffer that all draws go to;
-       sprite sheets may carry a 1.5x companion used when blitting onto a hi-res target */
+    /* PSP path (GFX_HIRES): the screen keeps a 2x buffer that all draws go to (exact 2x pixels);
+       in half mode draws land 1:1 (native-size art) anchored at a point, for compact HUD parts */
     uint8_t *hpx; int hw, hh;
-    struct Surface *hi;
-    struct HiOvr *ovr;    /* hand-made art for exact source rects (odd-sized sprites) */
 } Surface;
-typedef struct HiOvr { int x, y, w, h; Surface *img; struct HiOvr *next; } HiOvr;
 
-extern int GFX_HIRES;                       /* 1.5x render path enabled (PSP) */
-static inline int H0(int v) { return (3 * v) >> 1; }   /* floor(1.5*v), also for negatives */
+extern int GFX_HIRES;                       /* 2x screen buffer (PSP) */
+extern int HS_HALF, HS_AX, HS_AY;           /* half mode: target pixel x -> buffer x + HS_AX (1:1) */
+static inline int HX(int x) { return HS_HALF ? x + HS_AX : 2 * x; }
+static inline int HY(int y) { return HS_HALF ? y + HS_AY : 2 * y; }
 void surf_enable_hires(Surface *s);
+void gfx_half(int on, int ax, int ay);      /* ax,ay: anchor in target coords */
+/* write colour c to the buffer block of target pixel (x,y), bounds-checked */
+static inline void gfx_hblock(Surface *T, int x, int y, int c, const uint8_t *blend)
+{
+    int x0 = HX(x), x1 = HX(x + 1), y0 = HY(y), y1 = HY(y + 1);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > T->hw) x1 = T->hw;
+    if (y1 > T->hh) y1 = T->hh;
+    for (int yy = y0; yy < y1; yy++)
+        for (int xx = x0; xx < x1; xx++) { uint8_t *p = &T->hpx[yy * T->hw + xx]; *p = blend[(*p << 8) | c]; }
+}
 
 typedef struct DrawState {
     Surface *target;
@@ -86,20 +97,11 @@ static inline void gfx_sprite_px(int tx, int ty, uint8_t s)
     int c = gfx_sprite_color(tx, ty, s);
     if (c < 0) return;
     Surface *T = ST->target;
-    if (T->hpx) {   /* native-res source on hi-res target: fill the 1.5x block */
-        for (int yy = H0(ty); yy < H0(ty + 1); yy++)
-            for (int xx = H0(tx); xx < H0(tx + 1); xx++) { uint8_t *p = &T->hpx[yy * T->hw + xx]; *p = ST->blend[(*p << 8) | c]; }
-        return;
-    }
+    if (T->hpx) { gfx_hblock(T, tx, ty, c, ST->blend); return; }
     uint8_t *p = &T->px[ty * T->w + tx];
     *p = ST->blend[(*p << 8) | c];
 }
 
-/* hi-res sprite blit: native clipped dest rect [x0..x1]x[y0..y1] (target coords); map() turns a native
-   dest point (pixel-center floats) into a native source point; samples ST->sheet->hi, clamped to src rect */
-typedef int (*HiMap)(const void *ctx, double u, double v, double *sx, double *sy);
-void gfx_hires_blit(int x0, int y0, int x1, int y1, HiMap map, const void *ctx, int srx0, int sry0, int srx1, int sry1);
-static inline int gfx_hires_ok(void) { return ST->target->hpx && ST->sheet && (ST->sheet->hi || ST->sheet->ovr); }
 
 /* palette -> RGB conversion of a surface through display palette */
 void gfx_to_rgb(const Surface *s, uint8_t *rgb);

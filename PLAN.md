@@ -51,12 +51,20 @@ Like running a PICO-8 cart on a custom player.
 
 ## Status (2026-11-29)
 PC runtime plays the game. Built-in fonts need `tools/decode_builtin_fonts.py --hex` once.
-- `build/pc/sugar` - SDL3 window (letterboxed, nearest), keyboard/mouse/gamepad, 48 kHz audio.
-- `build/pc/sugar_headless --frames N --pad --press "900:ry-:120,965:rtrig:4" --dump DIR --every 30 --zoom 2 --wav out.wav`
-- Audio: 16-ch nearest-neighbour mixer per spec, OGG streamed (stb_vorbis), WAV in RAM (mono kept mono).
+- `build/pc/sugar` - SDL3 window, keyboard/mouse/gamepad, 48 kHz audio. `--psp` = PSP view + layout.
+- `build/pc/sugar_headless [--psp] --frames N --pad --press "900:ry-:120,965:rtrig:4" --mouse "f:x:y[:btn]"
+   --dump DIR --every N --first N --zoom Z --wav out.wav` (deterministic: fixed rawtime).
 - Saves: encfile/afile(enc) = [BE32 len][zlib 1], byte-compatible with real game `save/*.sav`.
-- Steam/gif/discord: offline stubs (steam init -> false).
-Missing: hdtext overlay at 2x in SDL (non-English TTF text is downsampled), PSP backend.
+
+## PSP layout (decided 2026-11-29)
+Integer 2x only: 480x272 = 240x136 game px (MCW/MCH), original art untouched. 1.5x scaling (any method:
+bilinear, Scale3x, nearest, re-drawn fonts) was tried and rejected - see git history before ef58ed5..
+- Runtime: screen kept as a 2x buffer; `psp_half(x,y)` draws following calls 1:1 (native-size art) anchored at
+  (x,y) -> used for cards/slots (rows of 4).
+- `runtime/lua/psp.lua`: board y=4; left column = player cards, shells/shotgun, stats/info panel;
+  right column = enemy cards, souls, FLOOR, TURN/messages. inter.dr redrawn per HUD group (no game code copied).
+- TODO: other screens (menus, level-up, shop/charnier, codex, tutorial), gamepad info-mode tooltips,
+  mouse hit areas (irrelevant on PSP).
 
 ## Known limits / risks
 - 95 MB unpacked (76 MB audio, 16 MB CJK fonts, gfx only 164 KB) vs 64 MB RAM -> stream music, compress sfx (ADPCM/VAG), pre-bake Latin font atlases, CJK optional.

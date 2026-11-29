@@ -54,7 +54,6 @@ static int l_target(lua_State *L)
     if (lua_isnoneornil(L, 1)) { gfx_set_target(win_screen()); return 0; }
     Surface *s = surf_find(luaL_checkstring(L, 1));
     if (!s) { fprintf(stderr, "[error] Cannot target inexistant surface '%s'\n", lua_tostring(L, 1)); return 0; }
-    if (s->hi) { fprintf(stderr, "[hires] '%s' is drawn into at runtime, dropping its 1.5x sheet\n", s->name); surf_free(s->hi); s->hi = NULL; }
     gfx_set_target(s);
     return 0;
 }
