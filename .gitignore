@@ -4,3 +4,5 @@ extracted/
 build/
 __pycache__/
 ghidra_proj*/
+save/
+settings.txt
