@@ -33,7 +33,7 @@ void api_misc_register(lua_State *L)
     static const luaL_Reg fns[] = {
         {"log", l_log}, {"wlog", l_log}, {"rlog", l_log}, {"console_print", l_log},
         {"steam", l_false}, {"steamws", l_steamws}, {"steamlb", l_none}, {"discord", l_none},
-        {"newgif", l_none}, {"endgif", l_none}, {"gif", l_none},
+        {"newgif", l_none}, {"endgif", l_none}, {"gif", l_none}, {"gifframe", l_none},
         {NULL, NULL}};
     host_register(fns);
 }

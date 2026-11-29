@@ -54,29 +54,37 @@ void win_resize_screen(int w, int h)
     if (ST->target == old) gfx_set_target(old);
 }
 
-void win_compose_rgb(uint8_t *rgb)
+/* output size: the overlay's if it is larger (hdtext = 2x), else the screen's */
+void win_compose_size(int *w, int *h)
 {
-    Surface *s = g_win.screen;
-    gfx_to_rgb(s, rgb);
-    Surface *o = g_win.overlay;
-    if (o) {
-        uint32_t lut[256];
-        for (int i = 0; i < 256; i++) lut[i] = PAL_RGB[DISP_PAL[i]];
-        for (int y = 0; y < s->h; y++)
-            for (int x = 0; x < s->w; x++) {
-                /* overlay may be larger (hdtext 2x): sample its top-left subpixel; real engine blends at full res */
-                int ox = x * o->w / s->w, oy = y * o->h / s->h;
-                uint8_t c = o->px[oy * o->w + ox];
-                if (c == g_win.overlay_key) continue;
-                uint32_t v = lut[c];
-                uint8_t *p = rgb + (y * s->w + x) * 3;
-                p[0] = (uint8_t)(v >> 16); p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)v;
-            }
+    Surface *s = g_win.screen, *o = g_win.overlay;
+    *w = s->w; *h = s->h;
+    if (o && o->w > s->w && o->h > s->h) { *w = o->w; *h = o->h; }
+}
+
+/* screen + overlay (key = transparent) at W x H, nearest; then flash */
+void win_compose_rgb_at(uint8_t *rgb, int W, int H)
+{
+    Surface *s = g_win.screen, *o = g_win.overlay;
+    uint32_t lut[256];
+    for (int i = 0; i < 256; i++) lut[i] = PAL_RGB[DISP_PAL[i]];
+    for (int y = 0; y < H; y++) {
+        const uint8_t *srow = s->px + (size_t)(y * s->h / H) * s->w;
+        const uint8_t *orow = o ? o->px + (size_t)(y * o->h / H) * o->w : NULL;
+        for (int x = 0; x < W; x++) {
+            uint8_t c = srow[x * s->w / W];
+            if (orow) { uint8_t oc = orow[x * o->w / W]; if (oc != g_win.overlay_key) c = oc; }
+            uint32_t v = lut[c];
+            uint8_t *p = rgb + ((size_t)y * W + x) * 3;
+            p[0] = (uint8_t)(v >> 16); p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)v;
+        }
     }
     if (g_win.flash > 0) {
         double k = 1 + g_win.flash;
-        for (int i = 0; i < s->w * s->h * 3; i++) { double v = rgb[i] * k; rgb[i] = v > 255 ? 255 : (uint8_t)v; }
+        for (size_t i = 0; i < (size_t)W * H * 3; i++) { double v = rgb[i] * k; rgb[i] = v > 255 ? 255 : (uint8_t)v; }
     }
 }
+
+void win_compose_rgb(uint8_t *rgb) { win_compose_rgb_at(rgb, g_win.screen->w, g_win.screen->h); }
 
 void win_present(void) { plat_present(&g_win); }

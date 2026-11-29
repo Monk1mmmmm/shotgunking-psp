@@ -82,19 +82,21 @@ void plat_present(Window *w)
         }
         SDL_SetRenderVSync(g_ren, 0);
     }
-    if (!g_tex || g_tw != s->w || g_th != s->h) {
+    int W, H;
+    win_compose_size(&W, &H);
+    if (!g_tex || g_tw != W || g_th != H) {
         if (g_tex) SDL_DestroyTexture(g_tex);
-        g_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, s->w, s->h);
+        g_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, W, H);
         SDL_SetTextureScaleMode(g_tex, SDL_SCALEMODE_NEAREST);
         SDL_SetRenderLogicalPresentation(g_ren, s->w, s->h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-        g_tw = s->w; g_th = s->h;
+        g_tw = W; g_th = H;
     }
     SDL_SetWindowTitle(g_win, w->name);
     void *pix; int pitch;
     if (SDL_LockTexture(g_tex, NULL, &pix, &pitch)) {
-        uint8_t *rgb = malloc((size_t)s->w * s->h * 3);
-        win_compose_rgb(rgb);
-        for (int y = 0; y < s->h; y++) memcpy((uint8_t *)pix + (size_t)y * pitch, rgb + (size_t)y * s->w * 3, (size_t)s->w * 3);
+        uint8_t *rgb = malloc((size_t)W * H * 3);
+        win_compose_rgb_at(rgb, W, H);
+        for (int y = 0; y < H; y++) memcpy((uint8_t *)pix + (size_t)y * pitch, rgb + (size_t)y * W * 3, (size_t)W * 3);
         free(rgb);
         SDL_UnlockTexture(g_tex);
     }

@@ -270,7 +270,12 @@ int host_call_global(const char *fn)
 {
     lua_getglobal(G_L, fn);
     if (!lua_isfunction(G_L, -1)) { lua_pop(G_L, 1); return 0; }
-    return pcall_tb(G_L, 0, 0) ? -1 : 0;
+    if (pcall_tb(G_L, 0, 0)) return -1;
+    /* system.md 1.3: then lib_call(name) runs _lib<name>.* (hdtext overlay, hoard autosave...) */
+    lua_getglobal(G_L, "lib_call");
+    if (!lua_isfunction(G_L, -1)) { lua_pop(G_L, 1); return 0; }
+    lua_pushstring(G_L, fn);
+    return pcall_tb(G_L, 1, 0) ? -1 : 0;
 }
 
 void host_shutdown(void)
