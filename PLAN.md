@@ -50,10 +50,13 @@ Like running a PICO-8 cart on a custom player.
 6. **Perf + controls polish**, saves to `ms0:/PSP/SAVEDATA`, EBOOT.PBP packaging.
 
 ## Status (2026-11-29)
-PC runtime (`build/pc/sugar`, headless) plays the game: menu skipped (data.lua BOOT="GAME"), board/HUD/text render,
-scripted pad aims (`ry-`) and fires (`rtrig`), enemy turn runs. Built-in fonts need `tools/decode_builtin_fonts.py --hex`.
-Run: `./build/pc/sugar --frames N --pad --press "900:ry-:120,965:rtrig:4" --dump DIR --every 30 --zoom 2`.
-Missing: audio (newsfx/newmus/sfx/music stubs), windowed SDL frontend, gif/steam/encfile stubs, PSP backend.
+PC runtime plays the game. Built-in fonts need `tools/decode_builtin_fonts.py --hex` once.
+- `build/pc/sugar` - SDL3 window (letterboxed, nearest), keyboard/mouse/gamepad, 48 kHz audio.
+- `build/pc/sugar_headless --frames N --pad --press "900:ry-:120,965:rtrig:4" --dump DIR --every 30 --zoom 2 --wav out.wav`
+- Audio: 16-ch nearest-neighbour mixer per spec, OGG streamed (stb_vorbis), WAV in RAM (mono kept mono).
+- Saves: encfile/afile(enc) = [BE32 len][zlib 1], byte-compatible with real game `save/*.sav`.
+- Steam/gif/discord: offline stubs (steam init -> false).
+Missing: hdtext overlay at 2x in SDL (non-English TTF text is downsampled), PSP backend.
 
 ## Known limits / risks
 - 95 MB unpacked (76 MB audio, 16 MB CJK fonts, gfx only 164 KB) vs 64 MB RAM -> stream music, compress sfx (ADPCM/VAG), pre-bake Latin font atlases, CJK optional.
