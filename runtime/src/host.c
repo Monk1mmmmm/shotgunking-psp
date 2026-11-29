@@ -217,6 +217,7 @@ static void register_natives(lua_State *L, int nargs_start, int argc, char **arg
     api_time_register(L);
     api_input_register(L);
     api_text_register(L);
+    api_audio_register(L);
 }
 
 int host_init(int argc, char **argv)

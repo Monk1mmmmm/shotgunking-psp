@@ -12,9 +12,33 @@ static const char *g_dump_dir;
 
 void plat_headless_config(const char *dir, int every, int first) { g_dump_dir = dir; g_dump_every = every; g_dump_first = first; }
 
+#include "audio.h"
+static FILE *g_wav;
+static uint32_t g_wav_frames;
+static void wav_header(void)
+{
+    uint32_t rate = (uint32_t)audio_rate(), bytes = g_wav_frames * 4;
+    uint8_t h[44] = "RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\0\0\0\0\0\0\0\0\x04\0\x10\0data";
+    uint32_t v[] = {36 + bytes, rate, rate * 4, bytes};
+    int at[] = {4, 24, 28, 40};
+    for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) h[at[i] + k] = (uint8_t)(v[i] >> (8 * k));
+    fseek(g_wav, 0, SEEK_SET);
+    fwrite(h, 1, 44, g_wav);
+    fseek(g_wav, 0, SEEK_END);
+}
+void plat_headless_wav(const char *path) { g_wav = fopen(path, "wb"); if (g_wav) wav_header(); }
+void plat_shutdown(void) { if (g_wav) { wav_header(); fclose(g_wav); g_wav = NULL; } }
+
 void plat_present(Window *w)
 {
     int f = g_frame++;
+    if (g_wav) {
+        static int16_t buf[48000 * 2];
+        int n = audio_rate() / 60;
+        audio_mix(buf, n);
+        fwrite(buf, 4, (size_t)n, g_wav);
+        g_wav_frames += (uint32_t)n;
+    }
     if (!g_dump_dir || g_dump_every <= 0 || f < g_dump_first || (f - g_dump_first) % g_dump_every) return;
     Surface *s = w->screen;
     uint8_t *rgb = malloc((size_t)s->w * s->h * 3);

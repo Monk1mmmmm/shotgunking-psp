@@ -4,6 +4,7 @@
 #include "plat.h"
 #include "timing.h"
 #include "input.h"
+#include "audio.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,10 +19,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--zoom") && i + 1 < argc) plat_headless_zoom(atoi(argv[++i]));
+        else if (!strcmp(argv[i], "--wav") && i + 1 < argc) plat_headless_wav(argv[++i]);
         else if (!strcmp(argv[i], "--pad")) plat_headless_pad(1);
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) plat_headless_press(argv[++i]);
     }
     plat_headless_config(dump, dump && !every ? 1 : every, first);
+    audio_init(48000);
     if (host_init(argc, argv)) { fprintf(stderr, "boot failed\n"); return 1; }
     if (host_call_global("_init")) return 1;
     for (int f = 0; f < frames; f++) {
@@ -33,5 +36,6 @@ int main(int argc, char **argv)
         time_turnover();
     }
     host_shutdown();
+    plat_shutdown();
     return 0;
 }

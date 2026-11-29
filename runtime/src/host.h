@@ -21,4 +21,5 @@ void api_spr_register(lua_State *L);
 void api_time_register(lua_State *L);
 void api_input_register(lua_State *L);
 void api_text_register(lua_State *L);
+void api_audio_register(lua_State *L);
 #endif

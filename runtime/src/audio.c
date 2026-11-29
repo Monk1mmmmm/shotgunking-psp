@@ -1,0 +1,423 @@
+/* Mixer + sample registry. Spec: docs/api/input_audio.md 2.1. OGG is streamed (stb_vorbis) per voice so the same code
+ * fits the PSP's RAM; WAV is kept as source PCM (mono stays mono). Crossfade time uses the mixer's own sample clock. */
+#include "audio.h"
+#include "vfs.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define STB_VORBIS_NO_PUSHDATA_API
+#define STB_VORBIS_NO_STDIO
+#define STB_VORBIS_HEADER_ONLY
+#include "../../third_party/stb/stb_vorbis.c"
+
+#ifndef __PSP__
+#include <pthread.h>
+static pthread_mutex_t g_mx;
+static void lock_init(void)
+{
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&g_mx, &a);
+}
+void audio_lock(void) { pthread_mutex_lock(&g_mx); }
+void audio_unlock(void) { pthread_mutex_unlock(&g_mx); }
+#else
+#include <pspthreadman.h>
+static SceLwMutexWorkarea g_mx;
+static void lock_init(void) { sceKernelCreateLwMutex(&g_mx, "audio", PSP_LW_MUTEX_ATTR_RECURSIVE, 0, NULL); }
+void audio_lock(void) { sceKernelLockLwMutex(&g_mx, 1, NULL); }
+void audio_unlock(void) { sceKernelUnlockLwMutex(&g_mx, 1); }
+#endif
+
+/* ---------- streaming voice ---------- */
+#define SBUF 1024
+typedef struct Voice {
+    Sample *s;
+    uint64_t pos;                 /* 32.32 frame position */
+    stb_vorbis *v;                /* ogg decoder (owned) */
+    uint32_t bstart, bn;          /* decoded window [bstart, bstart+bn) */
+    int16_t buf[SBUF * 2];
+} Voice;
+
+typedef struct Chan {
+    Voice cur, inc;
+    int is_music, loop;
+    uint32_t speed;               /* 16.16, 0 = paused */
+    int pan;                      /* -127..127 */
+    int vol;                      /* 0..128 */
+    uint32_t xlen, xstart;        /* crossfade ms, start ms (mixer clock) */
+    Sample *queued;
+} Chan;
+
+static Chan g_ch[AUD_CHANNELS];
+static int g_rate = 48000;
+static uint64_t g_clock;          /* frames mixed */
+static int g_gvol[2] = {128, 128};
+#define MAX_SAMPLES 512
+static Sample *g_smp[MAX_SAMPLES];
+
+static uint32_t now_ms(void) { return (uint32_t)(g_clock * 1000 / (uint64_t)g_rate); }
+
+static void voice_close(Voice *v)
+{
+    if (v->v) stb_vorbis_close(v->v);
+    v->v = NULL; v->s = NULL; v->pos = 0; v->bstart = v->bn = 0;
+}
+
+static void voice_open(Voice *v, Sample *s, uint32_t frame)
+{
+    voice_close(v);
+    v->s = s;
+    v->pos = (uint64_t)frame << 32;
+    if (s && s->ogg) {
+        int err;
+        v->v = stb_vorbis_open_memory(s->ogg, (int)s->ogglen, &err, NULL);
+        if (!v->v) { fprintf(stderr, "[audio] ogg open failed for '%s' (%d)\n", s->name, err); v->s = NULL; return; }
+        if (frame) stb_vorbis_seek(v->v, frame);
+        v->bstart = frame; v->bn = 0;
+    }
+}
+
+/* frame idx -> l,r; returns 0 past end */
+static int voice_frame(Voice *v, uint32_t idx, int *l, int *r)
+{
+    Sample *s = v->s;
+    if (idx >= s->frames) return 0;
+    if (s->pcm) {
+        if (s->chans == 1) *l = *r = s->pcm[idx];
+        else { *l = s->pcm[idx * 2]; *r = s->pcm[idx * 2 + 1]; }
+        return 1;
+    }
+    if (!v->v) return 0;
+    if (idx < v->bstart) { stb_vorbis_seek(v->v, idx); v->bstart = idx; v->bn = 0; }
+    while (idx >= v->bstart + v->bn) {
+        v->bstart += v->bn;
+        int got = stb_vorbis_get_samples_short_interleaved(v->v, 2, v->buf, SBUF * 2);
+        v->bn = (uint32_t)(got > 0 ? got : 0);
+        if (!v->bn) return 0;
+    }
+    uint32_t o = idx - v->bstart;
+    *l = v->buf[o * 2]; *r = v->buf[o * 2 + 1];
+    return 1;
+}
+
+/* end-of-track rule (FUN_00449a00); use_queue: queued track may take over this voice */
+static void voice_end(Chan *c, Voice *v, int use_queue)
+{
+    if (!c->is_music) { voice_close(v); return; }
+    if (use_queue && c->queued) { Sample *q = c->queued; c->queued = NULL; voice_open(v, q, 0); return; }
+    if (c->loop) {
+        if (v->s->ogg) voice_open(v, v->s, 0); else v->pos = 0;
+        return;
+    }
+    voice_close(v);
+}
+
+/* one output frame from a voice incl. sample volume; advances */
+static int voice_step(Chan *c, Voice *v, int use_queue, int *l, int *r)
+{
+    *l = *r = 0;
+    if (!v->s) return 0;
+    uint32_t idx = (uint32_t)(v->pos >> 32);
+    if (!voice_frame(v, idx, l, r)) {
+        voice_end(c, v, use_queue);
+        if (!v->s || !voice_frame(v, (uint32_t)(v->pos >> 32), l, r)) return 0;
+    }
+    int sv = v->s->vol;
+    *l = *l * sv >> 7; *r = *r * sv >> 7;
+    v->pos += (uint64_t)v->s->step * c->speed;
+    return 1;
+}
+
+static int softclip(int x)
+{
+    if (x > 0x7000) x = 0x8000 - 0x1000000 / (x - 0x6000);
+    else if (x < -0x7000) x = 0x1000000 / (0x6000 - x) - 0x8000;
+    if (x > 32767) x = 32767;
+    if (x < -32768) x = -32768;
+    return x;
+}
+
+void audio_mix(int16_t *out, int n)
+{
+    static int32_t *acc; static int cap;
+    if (n > cap) { cap = n; acc = realloc(acc, sizeof *acc * 2 * (size_t)cap); }
+    memset(acc, 0, sizeof *acc * 2 * (size_t)n);
+    audio_lock();
+    for (int ci = 0; ci < AUD_CHANNELS; ci++) {
+        Chan *c = &g_ch[ci];
+        if (!c->speed || (!c->cur.s && !c->inc.s && !c->xlen)) continue;
+        int g = g_gvol[c->is_music ? 1 : 0];
+        for (int i = 0; i < n; i++) {
+            int l, r;
+            if (c->xlen) {
+                int ol, or_, nl, nr;
+                voice_step(c, &c->cur, 0, &ol, &or_);
+                voice_step(c, &c->inc, 1, &nl, &nr);
+                uint32_t t = (uint32_t)((g_clock + (uint64_t)i) * 1000 / (uint64_t)g_rate) - c->xstart;
+                if (t >= c->xlen) {
+                    voice_close(&c->cur);
+                    c->cur = c->inc;               /* move incoming (decoder too) */
+                    memset(&c->inc, 0, sizeof c->inc);
+                    c->xlen = 0;
+                    l = nl; r = nr;
+                } else {
+                    l = ol + (int)((int64_t)(nl - ol) * t / c->xlen);
+                    r = or_ + (int)((int64_t)(nr - or_) * t / c->xlen);
+                }
+            } else if (!voice_step(c, &c->cur, 1, &l, &r)) {
+                if (!c->cur.s) break;   /* ended and nothing follows */
+                continue;
+            }
+            if (c->vol == 128) { l = l * g >> 7; r = r * g >> 7; }
+            else { l = l * c->vol * g >> 14; r = r * c->vol * g >> 14; }
+            if (c->pan < 0) r = r * (c->pan + 127) / 128;
+            else if (c->pan > 0) l = l * (127 - c->pan) / 128;
+            acc[i * 2] += l; acc[i * 2 + 1] += r;
+        }
+        if (!c->cur.s && !c->inc.s && !c->xlen && c->is_music && !c->loop && !c->queued) c->is_music = 0;
+    }
+    g_clock += (uint64_t)n;
+    audio_unlock();
+    for (int i = 0; i < n * 2; i++) out[i] = (int16_t)softclip(acc[i]);
+}
+
+void audio_init(int out_rate)
+{
+    lock_init();
+    g_rate = out_rate;
+    for (int i = 0; i < AUD_CHANNELS; i++) { g_ch[i].speed = 0x10000; g_ch[i].vol = 128; }
+}
+int audio_rate(void) { return g_rate; }
+
+/* ---------- loading ---------- */
+static int16_t *load_wav(const uint8_t *d, size_t n, uint32_t *rate, uint32_t *frames, int *chans)
+{
+    if (n < 12 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4)) return NULL;
+    int fmt = 0, ch = 0, bits = 0;
+    const uint8_t *data = NULL; uint32_t dlen = 0;
+    for (size_t o = 12; o + 8 <= n;) {
+        uint32_t len = d[o + 4] | d[o + 5] << 8 | d[o + 6] << 16 | (uint32_t)d[o + 7] << 24;
+        const uint8_t *p = d + o + 8;
+        if (!memcmp(d + o, "fmt ", 4) && len >= 16) {
+            fmt = p[0] | p[1] << 8; ch = p[2] | p[3] << 8;
+            *rate = p[4] | p[5] << 8 | p[6] << 16 | (uint32_t)p[7] << 24;
+            bits = p[14] | p[15] << 8;
+        } else if (!memcmp(d + o, "data", 4)) { data = p; dlen = len; if (o + 8 + len > n) dlen = (uint32_t)(n - o - 8); }
+        o += 8 + len + (len & 1);
+    }
+    if (!data || (fmt != 1 && fmt != 0xFFFE) || ch < 1 || ch > 2 || (bits != 8 && bits != 16 && bits != 24)) return NULL;
+    int bps = bits / 8;
+    *frames = dlen / (uint32_t)(bps * ch);
+    *chans = ch;
+    int16_t *pcm = malloc(sizeof *pcm * (size_t)*frames * (size_t)ch + 2);
+    for (uint32_t i = 0; i < *frames * (uint32_t)ch; i++) {
+        const uint8_t *q = data + (size_t)i * bps;
+        pcm[i] = bits == 8 ? (int16_t)((q[0] - 128) << 8) : bits == 16 ? (int16_t)(q[0] | q[1] << 8) : (int16_t)(q[1] | q[2] << 8);
+    }
+    return pcm;
+}
+
+Sample *audio_find(int music, const char *name)
+{
+    for (int i = 0; i < MAX_SAMPLES; i++)
+        if (g_smp[i] && g_smp[i]->music == music && !strcmp(g_smp[i]->name, name)) return g_smp[i];
+    return NULL;
+}
+
+static void stop_users(Sample *s)
+{
+    for (int i = 0; i < AUD_CHANNELS; i++) {
+        Chan *c = &g_ch[i];
+        if (c->cur.s == s) voice_close(&c->cur);
+        if (c->inc.s == s) voice_close(&c->inc);
+        if (c->queued == s) c->queued = NULL;
+    }
+}
+
+static void sample_free(Sample *s) { free(s->pcm); free(s->ogg); free(s); }
+
+int audio_delete(int music, const char *name)
+{
+    audio_lock();
+    for (int i = 0; i < MAX_SAMPLES; i++)
+        if (g_smp[i] && g_smp[i]->music == music && !strcmp(g_smp[i]->name, name)) {
+            stop_users(g_smp[i]);
+            sample_free(g_smp[i]);
+            g_smp[i] = NULL;
+            audio_unlock();
+            return 1;
+        }
+    audio_unlock();
+    return 0;
+}
+
+static uint8_t vol_byte(double v) { return v <= 0 ? 0 : v >= 1 ? 128 : (uint8_t)lrint(128 * v); }
+
+Sample *audio_load(int music, const char *name, const char *path, double vol)
+{
+    size_t n;
+    uint8_t *d = vfs_read(path, &n);
+    if (!d) d = vfs_read_root(path, &n);
+    if (!d) { fprintf(stderr, "[warn] Couldn't load audio '%s'\n", path); return NULL; }
+    Sample *s = calloc(1, sizeof *s);
+    snprintf(s->name, sizeof s->name, "%s", name);
+    s->music = music;
+    s->vol = vol_byte(vol);
+    if (n >= 4 && !memcmp(d, "OggS", 4)) {
+        int err;
+        stb_vorbis *v = stb_vorbis_open_memory(d, (int)n, &err, NULL);
+        if (!v) { fprintf(stderr, "[warn] bad ogg '%s'\n", path); free(d); free(s); return NULL; }
+        stb_vorbis_info inf = stb_vorbis_get_info(v);
+        s->rate = inf.sample_rate; s->chans = 2;
+        s->frames = stb_vorbis_stream_length_in_samples(v);
+        stb_vorbis_close(v);
+        s->ogg = d; s->ogglen = n;
+    } else {
+        s->pcm = load_wav(d, n, &s->rate, &s->frames, &s->chans);
+        free(d);
+        if (!s->pcm) { fprintf(stderr, "[warn] unsupported audio '%s'\n", path); free(s); return NULL; }
+    }
+    s->step = (uint32_t)((uint64_t)65536 * s->rate / (uint64_t)g_rate);
+    audio_lock();
+    Sample *old = NULL; int slot = -1;
+    for (int i = 0; i < MAX_SAMPLES; i++) {
+        if (g_smp[i] && g_smp[i]->music == music && !strcmp(g_smp[i]->name, name)) { old = g_smp[i]; slot = i; break; }
+        if (!g_smp[i] && slot < 0) slot = i;
+    }
+    if (old) { stop_users(old); sample_free(old); }
+    if (slot >= 0) g_smp[slot] = s; else { sample_free(s); s = NULL; }
+    audio_unlock();
+    return s;
+}
+
+void audio_set_global(int music, int v) { g_gvol[music ? 1 : 0] = v; }
+int audio_get_global(int music) { return g_gvol[music ? 1 : 0]; }
+
+/* ---------- channel control ---------- */
+static uint32_t remaining(Chan *c)
+{
+    Voice *v = &c->cur;
+    if (!v->s) return 0;
+    uint32_t i = (uint32_t)(v->pos >> 32);
+    return i < v->s->frames ? v->s->frames - i : 0;
+}
+static int idle(Chan *c) { return !c->cur.s && !c->inc.s && !c->xlen; }
+
+/* FUN_004490a0 */
+static int pick_channel(void)
+{
+    for (int i = 0; i < AUD_CHANNELS; i++) if (idle(&g_ch[i]) && !g_ch[i].is_music) return i;
+    for (int i = 0; i < AUD_CHANNELS; i++) if (idle(&g_ch[i])) return i;
+    int best = -1; uint32_t br = 0;
+    for (int i = 0; i < AUD_CHANNELS; i++)
+        if (!g_ch[i].is_music && (best < 0 || remaining(&g_ch[i]) < br)) { best = i; br = remaining(&g_ch[i]); }
+    return best;
+}
+
+static void chan_clear(Chan *c)
+{
+    voice_close(&c->cur); voice_close(&c->inc);
+    c->xlen = 0; c->queued = NULL;
+}
+
+int audio_sfx(Sample *s, int ch, int vol, int pan, uint32_t speed)
+{
+    audio_lock();
+    if (ch < 0 || ch >= AUD_CHANNELS) ch = pick_channel();
+    if (ch >= 0) {
+        Chan *c = &g_ch[ch];
+        chan_clear(c);
+        c->is_music = 0; c->loop = 0;
+        c->vol = vol; c->pan = pan; c->speed = speed;
+        voice_open(&c->cur, s, 0);
+    }
+    audio_unlock();
+    return ch;
+}
+
+void audio_music_stop_all(void)
+{
+    audio_lock();
+    for (int i = 0; i < AUD_CHANNELS; i++) if (g_ch[i].is_music) { chan_clear(&g_ch[i]); g_ch[i].is_music = 0; }
+    audio_unlock();
+}
+
+static uint32_t voice_index(Voice *v) { return v->s ? (uint32_t)(v->pos >> 32) : 0; }
+
+int audio_music(Sample *s, int ch, int loop, double fade, int sync, double start)
+{
+    audio_lock();
+    if (ch < 0 || ch >= AUD_CHANNELS) ch = pick_channel();
+    if (ch < 0) { audio_unlock(); return -1; }
+    Chan *c = &g_ch[ch];
+    if (!c->is_music) { c->speed = 0x10000; c->vol = 128; c->pan = 0; }
+    c->is_music = 1; c->loop = loop; c->queued = NULL;
+    uint32_t off = 0;
+    if (s) {
+        uint64_t o = (uint64_t)(start * s->rate);
+        if (sync == -1) o += voice_index(&c->cur);
+        else if (sync >= 0 && sync < AUD_CHANNELS) {
+            Chan *k = &g_ch[sync];
+            o += k->xlen ? voice_index(&k->inc) : voice_index(&k->cur);
+        }
+        off = s->frames ? (uint32_t)(o % s->frames) : 0;
+    }
+    if (fade <= 0) {
+        chan_clear(c);
+        if (s) voice_open(&c->cur, s, off);
+    } else {
+        if (c->xlen) {                      /* already fading: incoming becomes the outgoing */
+            voice_close(&c->cur);
+            c->cur = c->inc;
+            memset(&c->inc, 0, sizeof c->inc);
+        }
+        voice_open(&c->inc, s, off);
+        c->xlen = (uint32_t)lrint(fade * 1000);
+        if (!c->xlen) c->xlen = 1;
+        c->xstart = now_ms();
+    }
+    audio_unlock();
+    return ch;
+}
+
+int audio_nxtmusic(Sample *s, int ch, int loop)
+{
+    audio_lock();
+    if (ch < 0) {
+        for (int i = 0; i < AUD_CHANNELS; i++) if (g_ch[i].is_music) { ch = i; break; }
+    }
+    int r;
+    if (ch >= 0 && ch < AUD_CHANNELS && g_ch[ch].is_music) {
+        g_ch[ch].queued = s; g_ch[ch].loop = loop; r = ch;
+    } else {
+        r = audio_music(s, ch, 0, 0, -2, 0);
+    }
+    audio_unlock();
+    return r;
+}
+
+void audio_chnl_set(int ch, int what, int v)
+{
+    if (ch < 0 || ch >= AUD_CHANNELS) return;
+    audio_lock();
+    Chan *c = &g_ch[ch];
+    if (what == 0) c->vol = v;
+    else if (what == 1) c->pan = v;
+    else c->speed = (uint32_t)v;
+    audio_unlock();
+}
+
+double audio_chnlprog(int ch)
+{
+    if (ch < 0 || ch >= AUD_CHANNELS) return 0;
+    audio_lock();
+    Chan *c = &g_ch[ch];
+    Voice *v = c->cur.s ? &c->cur : &c->inc;
+    double r = v->s ? (double)v->pos / 4294967296.0 / v->s->rate : 0;
+    audio_unlock();
+    return r;
+}
