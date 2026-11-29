@@ -33,6 +33,7 @@ void surf_free(Surface *s)
     free(s->px);
     free(s->hpx);
     if (s->hi) surf_free(s->hi);
+    while (s->ovr) { HiOvr *n = s->ovr->next; surf_free(s->ovr->img); free(s->ovr); s->ovr = n; }
     free(s);
 }
 
@@ -44,8 +45,58 @@ void surf_enable_hires(Surface *s)
     s->hpx = calloc((size_t)s->hw * s->hh, 1);
 }
 
+static const HiOvr *find_ovr(const Surface *sh, int x0, int y0, int x1, int y1)
+{
+    for (const HiOvr *o = sh->ovr; o; o = o->next)
+        if (o->x == x0 && o->y == y0 && o->x + o->w == x1 && o->y + o->h == y1) return o;
+    return NULL;
+}
+
+/* override: whole source rect replaced by a hand-made image; dest covers floor(1.5*x0)..ceil(1.5*(x1+1)) */
+static void ovr_blit(const HiOvr *o, int x0, int y0, int x1, int y1, HiMap map, const void *ctx)
+{
+    Surface *T = ST->target, *I = o->img;
+    int hx0 = H0(x0), hx1 = (3 * (x1 + 1) + 1) >> 1, hy0 = H0(y0), hy1 = (3 * (y1 + 1) + 1) >> 1;
+    int cx1 = H0(ST->cx1 + 1), cy1 = H0(ST->cy1 + 1);
+    if (hx1 > cx1) hx1 = cx1;
+    if (hy1 > cy1) hy1 = cy1;
+    if (hx0 < H0(ST->cx0)) hx0 = H0(ST->cx0);
+    if (hy0 < H0(ST->cy0)) hy0 = H0(ST->cy0);
+    /* map the dest span onto the image span: corners of the dest rect -> source rect corners */
+    double ax, ay, bx, by;
+    map(ctx, x0, y0, &ax, &ay);                 /* source at dest top-left corner */
+    map(ctx, x1 + 1, y1 + 1, &bx, &by);         /* source at dest bottom-right corner */
+    int dw = ((3 * (x1 + 1) + 1) >> 1) - H0(x0), dh = ((3 * (y1 + 1) + 1) >> 1) - H0(y0);
+    for (int hy = hy0; hy < hy1; hy++) {
+        double fy = (hy - H0(y0) + 0.5) / dh;    /* 0..1 across the dest rect */
+        double sy = ay + (by - ay) * fy;         /* source coordinate (handles flips) */
+        int iy = (int)floor((sy - o->y) / o->h * I->h);
+        if (iy < 0) iy = 0;
+        if (iy >= I->h) iy = I->h - 1;
+        uint8_t *row = T->hpx + (size_t)hy * T->hw;
+        int ny = (2 * hy) / 3;
+        for (int hx = hx0; hx < hx1; hx++) {
+            double fx = (hx - H0(x0) + 0.5) / dw;
+            double sx = ax + (bx - ax) * fx;
+            int ix = (int)floor((sx - o->x) / o->w * I->w);
+            if (ix < 0) ix = 0;
+            if (ix >= I->w) ix = I->w - 1;
+            int c = gfx_sprite_color((2 * hx) / 3, ny, I->px[iy * I->w + ix]);
+            if (c < 0) continue;
+            row[hx] = ST->blend[(row[hx] << 8) | c];
+        }
+    }
+}
+
 void gfx_hires_blit(int x0, int y0, int x1, int y1, HiMap map, const void *ctx, int srx0, int sry0, int srx1, int sry1)
 {
+    const HiOvr *o = ST->sheet->ovr ? find_ovr(ST->sheet, srx0, sry0, srx1, sry1) : NULL;
+    double t0, t1;
+    if (o && map(ctx, x0, y0, &t0, &t1) && map(ctx, x1 + 1, y1 + 1, &t0, &t1)) {   /* not for rotations */
+        ovr_blit(o, x0, y0, x1, y1, map, ctx);
+        return;
+    }
+    if (!ST->sheet->hi) return;
     Surface *T = ST->target, *H = ST->sheet->hi;
     int hx0 = H0(x0), hx1 = H0(x1 + 1), hy0 = H0(y0), hy1 = H0(y1 + 1);
     int lx0 = H0(srx0), lx1 = H0(srx1) - 1, ly0 = H0(sry0), ly1 = H0(sry1) - 1;   /* hi src clamp */

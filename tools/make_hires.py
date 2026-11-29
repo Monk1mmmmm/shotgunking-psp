@@ -136,6 +136,8 @@ def convert(name, force=False):
     px = [[tuple(p[:3]) for p in row] for row in px]  # runtime maps RGB only (alpha ignored)
     if METHOD == "scale3x":
         out, W, H = down2(scale3x(px, w, h), px, w, h)
+    elif METHOD == "near":
+        out, W, H = down2([[p for p in row for _ in range(3)] for row in px for _ in range(3)], px, w, h)
     else:
         out, W, H = smart15(px, w, h)
     os.makedirs(OUT, exist_ok=True)
@@ -151,6 +153,8 @@ def main(argv):
     force = "--force" in argv
     if "--smart" in argv:
         METHOD = "smart"
+    if "--near" in argv:
+        METHOD = "near"
     for a in argv:
         if a.startswith("--out="):
             OUT = a[6:]

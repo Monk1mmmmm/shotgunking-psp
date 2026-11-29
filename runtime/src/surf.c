@@ -84,6 +84,34 @@ static void load_hi(Surface *s, const char *path)
     free(rgb);
 }
 
+#include <dirent.h>
+static void load_overrides(Surface *s, const char *path)
+{
+    const char *b = path;
+    for (const char *c = path; *c; c++) if (*c == '/' || *c == '\\') b = c + 1;
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s/%.*s", HIRES_DIR, (int)(strlen(b) > 4 ? strlen(b) - 4 : strlen(b)), b);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        int x, y, w, h;
+        if (sscanf(e->d_name, "%d_%d_%d_%d.png", &x, &y, &w, &h) != 4) continue;
+        char fp[800];
+        snprintf(fp, sizeof fp, "%s/%s", dir, e->d_name);
+        int iw, ih;
+        uint8_t *rgb = img_load_rgb_file(fp, &iw, &ih);
+        if (!rgb) continue;
+        HiOvr *o = calloc(1, sizeof *o);
+        o->x = x; o->y = y; o->w = w; o->h = h;
+        o->img = surf_new(iw, ih);
+        map_to_palette(o->img, rgb, iw, ih);
+        free(rgb);
+        o->next = s->ovr; s->ovr = o;
+    }
+    closedir(d);
+}
+
 Surface *surf_load_png(const char *name, const char *path)
 {
     int w, h;
@@ -91,7 +119,7 @@ Surface *surf_load_png(const char *name, const char *path)
     if (!rgb) { fprintf(stderr, "[warn] Couldn't load '%s'\n", path); return NULL; }
     Surface *s = surf_create(name, w, h);
     if (s) map_to_palette(s, rgb, w, h);
-    if (s && GFX_HIRES) load_hi(s, path);
+    if (s && GFX_HIRES) { load_hi(s, path); load_overrides(s, path); }
     free(rgb);
     return s;
 }

@@ -57,11 +57,21 @@ local function on_overlay() return _raw_print and _font_on_ov and _font_on_ov[fo
 local function cam()
   return upval(camera, "_camx") or 0, upval(camera, "_camy") or 0
 end
-local function to_ov(x, y)
+-- overlay position. The engine print subtracts the (game-pixel) camera itself, so pass ov + cam.
+-- Camera moves (shake, fbrd outline nudges of +-1) map to trunc(1.5*cam): symmetric, +-1 stays +-1.
+local function sgn_trunc(v) if v < 0 then return -flr(-v) end return flr(v) end
+local to_ov
+to_ov = function(x, y)
   local s = OVERLAY_SCALE
   local cx, cy = cam()
-  return flr(x * s - (s - 1) * cx + .5), flr(y * s - (s - 1) * cy + .5)
+  -- world pos snapped without camera, then camera offset applied symmetrically
+  return flr(x * s + .5) - sgn_trunc(cx * s) + cx, flr(y * s + .5) - sgn_trunc(cy * s) + cy
 end
+
+-- fbrd() (game outline helper) redraws with pal() disabled and every colour mapped to the outline colour,
+-- nudging the camera +-1. Native 3x5 glyphs + 1-px ring = solid badge; draw box glyphs to get the same.
+local ORIG_PAL = pal
+local function in_fbrd() return pal ~= ORIG_PAL end
 
 -- outline like the native 1-px 4-way outline around pico glyphs: 4-way around the glyph *boxes* -> solid badge
 local OUT4 = { {-1,0},{1,0},{0,-1},{0,1} }
@@ -87,7 +97,10 @@ function lprint(str, x, y, c, align, outline)
   local px, py = to_ov(x, y)
   if outline then draw_outline(p3, str, px, py, 0, outline) end
   local res
+  local boxed = in_fbrd() and font() == "pico"
+  if boxed then _raw_font("pico_box") end
   if c then res = _raw_print(str, px, py, c) else res = _raw_print(str, px, py) end
+  if boxed then _raw_font("pico") end
   target()
   local cx = cam()
   return (res + (s - 1) * cx) / s
@@ -105,7 +118,10 @@ function pprint(str, x, y, w, c, align, lim, outline)
   local ow = flr(w * s + .5)
   if outline then draw_outline(_raw_bprint, str, px, py, ow, outline) end
   local res
+  local boxed = in_fbrd() and font() == "pico"
+  if boxed then _raw_font("pico_box") end
   if c then res = _raw_bprint(str, px, py, ow, c) else res = _raw_bprint(str, px, py, ow) end
+  if boxed then _raw_font("pico") end
   target()
   local _, cy = cam()
   return (res + (s - 1) * cy) / s

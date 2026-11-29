@@ -15,7 +15,9 @@ typedef struct Surface {
        sprite sheets may carry a 1.5x companion used when blitting onto a hi-res target */
     uint8_t *hpx; int hw, hh;
     struct Surface *hi;
+    struct HiOvr *ovr;    /* hand-made art for exact source rects (odd-sized sprites) */
 } Surface;
+typedef struct HiOvr { int x, y, w, h; Surface *img; struct HiOvr *next; } HiOvr;
 
 extern int GFX_HIRES;                       /* 1.5x render path enabled (PSP) */
 static inline int H0(int v) { return (3 * v) >> 1; }   /* floor(1.5*v), also for negatives */
@@ -97,7 +99,7 @@ static inline void gfx_sprite_px(int tx, int ty, uint8_t s)
    dest point (pixel-center floats) into a native source point; samples ST->sheet->hi, clamped to src rect */
 typedef int (*HiMap)(const void *ctx, double u, double v, double *sx, double *sy);
 void gfx_hires_blit(int x0, int y0, int x1, int y1, HiMap map, const void *ctx, int srx0, int sry0, int srx1, int sry1);
-static inline int gfx_hires_ok(void) { return ST->target->hpx && ST->sheet && ST->sheet->hi; }
+static inline int gfx_hires_ok(void) { return ST->target->hpx && ST->sheet && (ST->sheet->hi || ST->sheet->ovr); }
 
 /* palette -> RGB conversion of a surface through display palette */
 void gfx_to_rgb(const Surface *s, uint8_t *rgb);
