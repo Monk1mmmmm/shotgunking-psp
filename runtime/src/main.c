@@ -17,6 +17,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
         else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--first") && i + 1 < argc) first = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--zoom") && i + 1 < argc) plat_headless_zoom(atoi(argv[++i]));
         else if (!strcmp(argv[i], "--pad")) plat_headless_pad(1);
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) plat_headless_press(argv[++i]);
     }

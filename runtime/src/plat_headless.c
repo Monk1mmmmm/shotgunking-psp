@@ -4,8 +4,10 @@
 #include "pngout.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-static int g_frame, g_dump_every, g_dump_first;
+static int g_frame, g_dump_every, g_dump_first, g_zoom = 1;
+void plat_headless_zoom(int z) { g_zoom = z < 1 ? 1 : z > 8 ? 8 : z; }
 static const char *g_dump_dir;
 
 void plat_headless_config(const char *dir, int every, int first) { g_dump_dir = dir; g_dump_every = every; g_dump_first = first; }
@@ -19,7 +21,15 @@ void plat_present(Window *w)
     win_compose_rgb(rgb);
     char p[512];
     snprintf(p, sizeof p, "%s/frame_%05d.png", g_dump_dir, f);
-    png_write_rgb(p, rgb, s->w, s->h);
+    if (g_zoom > 1) {
+        int Z = g_zoom, W = s->w * Z, H = s->h * Z;
+        uint8_t *big = malloc((size_t)W * H * 3);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+                memcpy(big + ((size_t)y * W + x) * 3, rgb + ((size_t)(y / Z) * s->w + x / Z) * 3, 3);
+        png_write_rgb(p, big, W, H);
+        free(big);
+    } else png_write_rgb(p, rgb, s->w, s->h);
     free(rgb);
 }
 

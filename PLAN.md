@@ -49,6 +49,12 @@ Like running a PICO-8 cart on a custom player.
    RAM budget: target PSP Street E1000 (64 MB, ARK CFW) -> ~52 MB user. Test in PPSSPPHeadless (/usr/local/bin).
 6. **Perf + controls polish**, saves to `ms0:/PSP/SAVEDATA`, EBOOT.PBP packaging.
 
+## Status (2026-11-29)
+PC runtime (`build/pc/sugar`, headless) plays the game: menu skipped (data.lua BOOT="GAME"), board/HUD/text render,
+scripted pad aims (`ry-`) and fires (`rtrig`), enemy turn runs. Built-in fonts need `tools/decode_builtin_fonts.py --hex`.
+Run: `./build/pc/sugar --frames N --pad --press "900:ry-:120,965:rtrig:4" --dump DIR --every 30 --zoom 2`.
+Missing: audio (newsfx/newmus/sfx/music stubs), windowed SDL frontend, gif/steam/encfile stubs, PSP backend.
+
 ## Known limits / risks
 - 95 MB unpacked (76 MB audio, 16 MB CJK fonts, gfx only 164 KB) vs 64 MB RAM -> stream music, compress sfx (ADPCM/VAG), pre-bake Latin font atlases, CJK optional.
 - Controls: gamepad path exists in Lua; only glyph/button-count mapping (PSP has no L2/R2/L3/R3, 1 stick).
