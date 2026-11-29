@@ -31,7 +31,45 @@ void surf_free(Surface *s)
 {
     if (!s) return;
     free(s->px);
+    free(s->hpx);
+    if (s->hi) surf_free(s->hi);
     free(s);
+}
+
+int GFX_HIRES;
+void surf_enable_hires(Surface *s)
+{
+    free(s->hpx);
+    s->hw = H0(s->w); s->hh = H0(s->h);
+    s->hpx = calloc((size_t)s->hw * s->hh, 1);
+}
+
+void gfx_hires_blit(int x0, int y0, int x1, int y1, HiMap map, const void *ctx, int srx0, int sry0, int srx1, int sry1)
+{
+    Surface *T = ST->target, *H = ST->sheet->hi;
+    int hx0 = H0(x0), hx1 = H0(x1 + 1), hy0 = H0(y0), hy1 = H0(y1 + 1);
+    int lx0 = H0(srx0), lx1 = H0(srx1) - 1, ly0 = H0(sry0), ly1 = H0(sry1) - 1;   /* hi src clamp */
+    if (lx0 < 0) lx0 = 0;
+    if (ly0 < 0) ly0 = 0;
+    if (lx1 >= H->w) lx1 = H->w - 1;
+    if (ly1 >= H->h) ly1 = H->h - 1;
+    for (int hy = hy0; hy < hy1; hy++) {
+        double v = (hy + 0.5) / 1.5;
+        int ny = (2 * hy) / 3;
+        uint8_t *row = T->hpx + (size_t)hy * T->hw;
+        for (int hx = hx0; hx < hx1; hx++) {
+            double sx, sy;
+            if (!map(ctx, (hx + 0.5) / 1.5, v, &sx, &sy)) continue;
+            int ix = (int)floor(sx * 1.5), iy = (int)floor(sy * 1.5);
+            if (ix < lx0) ix = lx0;
+            if (ix > lx1) ix = lx1;
+            if (iy < ly0) iy = ly0;
+            if (iy > ly1) iy = ly1;
+            int c = gfx_sprite_color((2 * hx) / 3, ny, H->px[iy * H->w + ix]);
+            if (c < 0) continue;
+            row[hx] = ST->blend[(row[hx] << 8) | c];
+        }
+    }
 }
 
 static double oklab_L(uint32_t c)
@@ -107,7 +145,13 @@ void gfx_plot(int x, int y)
         if (!ST->fillp_twocolor) return;
         c = ST->drawpal[ST->col2];
     } else c = ST->drawpal[ST->col1];
-    uint8_t *p = &ST->target->px[y * ST->target->w + x];
+    Surface *T = ST->target;
+    if (T->hpx) {
+        for (int yy = H0(y); yy < H0(y + 1); yy++)
+            for (int xx = H0(x); xx < H0(x + 1); xx++) { uint8_t *p = &T->hpx[yy * T->hw + xx]; *p = ST->blend[(*p << 8) | c]; }
+        return;
+    }
+    uint8_t *p = &T->px[y * T->w + x];
     *p = ST->blend[(*p << 8) | c];
 }
 
@@ -122,7 +166,13 @@ void gfx_hline(int y, int x0, int x1)
     if (x1 > ST->cx1) x1 = ST->cx1;
     if (x0 > x1) return;
     if (ST->fillp == 0 && ST->blend_identity) {
-        memset(&ST->target->px[y * ST->target->w + x0], ST->drawpal[ST->col1], (size_t)(x1 - x0 + 1));
+        Surface *T = ST->target;
+        if (T->hpx) {
+            for (int yy = H0(y); yy < H0(y + 1); yy++)
+                memset(&T->hpx[yy * T->hw + H0(x0)], ST->drawpal[ST->col1], (size_t)(H0(x1 + 1) - H0(x0)));
+            return;
+        }
+        memset(&T->px[y * T->w + x0], ST->drawpal[ST->col1], (size_t)(x1 - x0 + 1));
         return;
     }
     for (int x = x0; x <= x1; x++) gfx_plot(x, y);
@@ -137,14 +187,21 @@ void gfx_vline(int x, int y0, int y1)
     for (int y = y0; y <= y1; y++) gfx_plot(x, y);
 }
 
-void gfx_cls(int c) { memset(ST->target->px, c & 0xff, (size_t)ST->target->w * ST->target->h); }
+void gfx_cls(int c)
+{
+    Surface *T = ST->target;
+    if (T->hpx) memset(T->hpx, c & 0xff, (size_t)T->hw * T->hh);
+    memset(T->px, c & 0xff, (size_t)T->w * T->h);
+}
 
 void gfx_pset(int x, int y) { P(x - ST->camx, y - ST->camy); }
 
 int gfx_pget(int x, int y)
 {
     x -= ST->camx; y -= ST->camy;
-    return inclip(x, y) ? ST->target->px[y * ST->target->w + x] : 0;
+    if (!inclip(x, y)) return 0;
+    Surface *T = ST->target;
+    return T->hpx ? T->hpx[H0(y) * T->hw + H0(x)] : T->px[y * T->w + x];
 }
 
 void gfx_line(int x0, int y0, int x1, int y1)

@@ -1,6 +1,7 @@
 #include "img.h"
 #include "vfs.h"
 #include <png.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,12 +13,19 @@ static void rd(png_structp ps, png_bytep out, png_size_t n)
     memcpy(out, m->p + m->o, n); m->o += n;
 }
 
+static uint8_t *img_decode(uint8_t *buf, size_t n, int *w, int *h, int rgba);
 static uint8_t *img_load(const char *path, int *w, int *h, int rgba)
 {
     size_t n;
     uint8_t *buf = vfs_read(path, &n);
     if (!buf) buf = vfs_read_root(path, &n);
     if (!buf) return NULL;
+    return img_decode(buf, n, w, h, rgba);
+}
+
+/* takes ownership of buf */
+static uint8_t *img_decode(uint8_t *buf, size_t n, int *w, int *h, int rgba)
+{
     png_structp ps = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
     png_infop pi = png_create_info_struct(ps);
     uint8_t *out = NULL;
@@ -51,6 +59,17 @@ done:
 }
 
 uint8_t *img_load_rgb(const char *path, int *w, int *h) { return img_load(path, w, h, 0); }
+/* host file path (not VFS) */
+uint8_t *img_load_rgb_file(const char *path, int *w, int *h)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *buf = malloc((size_t)n);
+    if (fread(buf, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(buf); return NULL; }
+    fclose(f);
+    return img_decode(buf, (size_t)n, w, h, 0);
+}
 uint8_t *img_load_rgba(const char *path, int *w, int *h) { return img_load(path, w, h, 1); }
 
 int img_unique_colors(const char *path, uint32_t *out, int max)

@@ -11,7 +11,15 @@ typedef struct Surface {
     char name[64];
     Grid grid;            /* grid stored with the surface (sprgrid) */
     int protect;
+    /* PSP hi-res path (GFX_HIRES): screen keeps a 1.5x buffer that all draws go to;
+       sprite sheets may carry a 1.5x companion used when blitting onto a hi-res target */
+    uint8_t *hpx; int hw, hh;
+    struct Surface *hi;
 } Surface;
+
+extern int GFX_HIRES;                       /* 1.5x render path enabled (PSP) */
+static inline int H0(int v) { return (3 * v) >> 1; }   /* floor(1.5*v), also for negatives */
+void surf_enable_hires(Surface *s);
 
 typedef struct DrawState {
     Surface *target;
@@ -64,15 +72,32 @@ void gfx_trifill(int x0, int y0, int x1, int y1, int x2, int y2);
 void gfx_oval(int x0, int y0, int x1, int y1, int fill);
 
 /* sprite pixel write (sfillp -> palt -> drawpal -> blend); tx,ty target coords, already clipped */
-static inline void gfx_sprite_px(int tx, int ty, uint8_t s)
+static inline int gfx_sprite_color(int tx, int ty, uint8_t s)   /* -1 = transparent */
 {
     uint32_t e = ST->sfillp[s];
     int bit = (int)((e >> 16) >> (((ty & 3) << 2) | (tx & 3))) & 1;
     uint8_t c = bit ? (uint8_t)(e >> 8) : (uint8_t)e;
-    if (ST->palt[c]) return;
-    uint8_t *p = &ST->target->px[ty * ST->target->w + tx];
-    *p = ST->blend[(*p << 8) | ST->drawpal[c]];
+    return ST->palt[c] ? -1 : ST->drawpal[c];
 }
+static inline void gfx_sprite_px(int tx, int ty, uint8_t s)
+{
+    int c = gfx_sprite_color(tx, ty, s);
+    if (c < 0) return;
+    Surface *T = ST->target;
+    if (T->hpx) {   /* native-res source on hi-res target: fill the 1.5x block */
+        for (int yy = H0(ty); yy < H0(ty + 1); yy++)
+            for (int xx = H0(tx); xx < H0(tx + 1); xx++) { uint8_t *p = &T->hpx[yy * T->hw + xx]; *p = ST->blend[(*p << 8) | c]; }
+        return;
+    }
+    uint8_t *p = &T->px[ty * T->w + tx];
+    *p = ST->blend[(*p << 8) | c];
+}
+
+/* hi-res sprite blit: native clipped dest rect [x0..x1]x[y0..y1] (target coords); map() turns a native
+   dest point (pixel-center floats) into a native source point; samples ST->sheet->hi, clamped to src rect */
+typedef int (*HiMap)(const void *ctx, double u, double v, double *sx, double *sy);
+void gfx_hires_blit(int x0, int y0, int x1, int y1, HiMap map, const void *ctx, int srx0, int sry0, int srx1, int sry1);
+static inline int gfx_hires_ok(void) { return ST->target->hpx && ST->sheet && ST->sheet->hi; }
 
 /* palette -> RGB conversion of a surface through display palette */
 void gfx_to_rgb(const Surface *s, uint8_t *rgb);

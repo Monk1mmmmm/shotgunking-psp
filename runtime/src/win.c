@@ -29,6 +29,7 @@ int win_create(const char *title, int w, int h, double scale)
     Surface *s = surf_create(nm, w, h);
     if (!s) return 0;
     s->protect = 1;
+    if (GFX_HIRES) surf_enable_hires(s);
     g_win.screen = g_screen = s;
     g_win.scale = scale;
     g_win.win_w = (int)(w * scale);
@@ -51,6 +52,7 @@ void win_resize_screen(int w, int h)
     old->px = n->px; old->w = w; old->h = h;
     n->px = t;
     surf_free(n);
+    if (old->hpx) surf_enable_hires(old);
     if (ST->target == old) gfx_set_target(old);
 }
 
@@ -82,6 +84,21 @@ static void compose_psp(uint8_t *rgb)
     uint32_t lut[256];
     for (int i = 0; i < 256; i++) lut[i] = PAL_RGB[DISP_PAL[i]];
     memset(rgb, 0, (size_t)PSP_W * PSP_H * 3);
+    if (s->hpx && s->hw == W) {          /* hi-res render path: already 480x270 */
+        H = s->hh; oy0 = (PSP_H - H) / 2;
+        for (int y = 0; y < H; y++) {
+            const uint8_t *srow = s->hpx + (size_t)y * s->hw;
+            const uint8_t *orow = o ? o->px + (size_t)(y * o->h / H) * o->w : NULL;
+            uint8_t *p = rgb + (size_t)(y + oy0) * PSP_W * 3;
+            for (int x = 0; x < W; x++, p += 3) {
+                uint8_t c = srow[x];
+                if (orow) { uint8_t oc = orow[x * o->w / W]; if (oc != g_win.overlay_key) c = oc; }
+                uint32_t v = lut[c];
+                p[0] = (uint8_t)(v >> 16); p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)v;
+            }
+        }
+        H = 0;   /* skip the scaler below */
+    }
     for (int y = 0; y < H; y++) {
         const uint8_t *r0 = s->px + (size_t)ty[y].s0 * s->w, *r1 = s->px + (size_t)ty[y].s1 * s->w;
         int wy = ty[y].t;
