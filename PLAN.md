@@ -63,6 +63,14 @@ bilinear, Scale3x, nearest, re-drawn fonts) was tried and rejected - see git his
   (x,y) -> used for cards/slots (rows of 4).
 - `runtime/lua/psp.lua`: board y=4; left column = player cards, shells/shotgun, stats/info panel;
   right column = enemy cards, souls, FLOOR, TURN/messages. inter.dr redrawn per HUD group (no game code copied).
+- Next session, in order:
+  1. Verify cards at 1x in slots (need a run with cards: script pad presses through a level-up, or give cards
+     via a debug patch) and the level-up/card-choice screen.
+  2. Gamepad info mode ("back"/select) tooltips + info panel placement in the new layout.
+  3. Other screens below. Check each with `sugar_headless --psp --dump preview ...` and show the user
+     PNGs in `preview/` (gitignored; user views them from Windows: \\wsl.localhost\Debian\...\preview).
+  4. Then PSP backend (sceGu present of the 480x272 buffer, sceAudio, ctrl), EBOOT.
+- User preferences: original art only (no upscalers/redrawn fonts); exact 2x, some HUD at 1x is fine.
 - TODO: other screens (menus, level-up, shop/charnier, codex, tutorial), gamepad info-mode tooltips,
   mouse hit areas (irrelevant on PSP).
 
