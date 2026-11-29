@@ -16,6 +16,7 @@ Format (one NUL-terminated ASCII string per font, see docs/api/text_fonts.md):
 
 Usage:
     decode_builtin_fonts.py [exe] [outdir]        -> one <name>.png atlas per font
+    decode_builtin_fonts.py --hex [exe] [outdir]  -> raw strings as <name>.txt (runtime input)
     decode_builtin_fonts.py --png-font <png> <chars> [outdir]
         -> parse a PNG font with the engine's column-scan algorithm and render it
 """
@@ -249,6 +250,16 @@ def main(argv):
         out = os.path.join(outdir, os.path.splitext(os.path.basename(png))[0] + "_parsed.png")
         render_atlas(f, out)
         print("wrote", out)
+        return
+    if len(argv) > 1 and argv[1] == "--hex":
+        # raw font strings for the runtime: <outdir>/<name>.txt
+        exe = argv[2] if len(argv) > 2 else os.path.join(root, "extracted/bin/shotgun_king.exe")
+        outdir = argv[3] if len(argv) > 3 else os.path.join(root, "extracted/builtin_fonts")
+        os.makedirs(outdir, exist_ok=True)
+        for i, (off, s) in enumerate(find_builtin_strings(open(exe, "rb").read())):
+            with open(os.path.join(outdir, BUILTIN_NAMES[i] + ".txt"), "w") as f:
+                f.write(s if isinstance(s, str) else s.decode("ascii"))
+        print("wrote", outdir)
         return
     exe = argv[1] if len(argv) > 1 else os.path.join(root, "extracted/bin/shotgun_king.exe")
     outdir = argv[2] if len(argv) > 2 else "."

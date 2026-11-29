@@ -17,6 +17,11 @@ add_executable(sugar ${RT_SRC})
 find_package(ZLIB REQUIRED)
 find_package(PNG REQUIRED)
 target_link_libraries(sugar lua52 PNG::PNG ZLIB::ZLIB m)
+find_package(Freetype)
+if(FREETYPE_FOUND)
+  target_link_libraries(sugar Freetype::Freetype)
+  target_compile_definitions(sugar PRIVATE HAVE_FREETYPE)
+endif()
 target_compile_options(sugar PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # plain interpreter with our Lua patches, for tests
