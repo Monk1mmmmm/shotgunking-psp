@@ -61,7 +61,9 @@ local function update_pan()
   elseif man_mx and (mx ~= man_mx or my ~= man_my) then
     man_mx = nil
   end
-  if not man_mx and mx and my and mx >= 0 and my >= 0 then
+  if title and not title.dead and title.y > -20 and not codex then   -- title screen: fixed window (see below)
+    pan_tx, pan_ty, man_mx = TITLE_PAN_X, 0, nil
+  elseif not man_mx and mx and my and mx >= 0 and my >= 0 then
     local x0, x1, y0, y1 = mx - 12, mx + 12, my - 10, my + 10
     local hb = hint_box
     if hb and not hb.dead and hb.x then
@@ -315,6 +317,31 @@ if psp_all and all == psp_all and upe and dre then
   end
 end
 
+-- ---------------------------------------------------------------- title screen
+-- The title keeps its art at 2x; the window shows x 20..260 (the king and the castle), the logo moves 57 px left
+-- to sit in the window's right part, and the main menu becomes a 3x2 grid of buttons under the logo
+TITLE_PAN_X = 20
+local _init_menu_title = init_menu
+function init_menu(...)
+  local r = { _init_menu_title(...) }
+  if title then title.x = -57 end
+  return unpack(r)
+end
+local main_menu_i
+local _mk_menu_but = mk_menu_but
+function mk_menu_but(id, x, y, w, h, ...)
+  if main_menu_i then
+    local i = main_menu_i
+    main_menu_i = i + 1
+    local col, row = i % 3, flr(i / 3)
+    local n_row = min(3, main_menu_n - row * 3)
+    x = 117 + col * 48 + (3 - n_row) * 24
+    y = 106 + row * 13
+    w = 45
+  end
+  return _mk_menu_but(id, x, y, w, h, ...)
+end
+
 -- ---------------------------------------------------------------- options
 -- window/shader options mean nothing on the PSP (fixed 480x272 output, no CRT shader, no HD text overlay)
 local PSP_HIDDEN_OPTS = { fullscren = true, crt = true, ["HD text"] = true, rumble = true }
@@ -324,6 +351,13 @@ function open_menu(a, ...)
     local r = {}
     for id in all(a) do if not PSP_HIDDEN_OPTS[id] then add(r, id) end end
     a = r
+  end
+  if not a and not ingame then   -- main menu: grid under the logo (mk_menu_but above)
+    main_menu_i, main_menu_n = 0, CONSOLE and 4 or 5
+    local r = { _open_menu(a, ...) }
+    main_menu_i = nil
+    psp_grid_menu = menu
+    return unpack(r)
   end
   return _open_menu(a, ...)
 end

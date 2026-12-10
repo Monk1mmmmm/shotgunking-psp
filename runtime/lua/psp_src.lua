@@ -30,4 +30,22 @@ return {
   { file = "code/gamepad.lua", layout = true,
     old = '\t\tif mMenu.x < 149 then\n\t\t\tmx = mx + 21',
     new = '\t\tif mMenu.x < 149 then\n\t\t\tmx = mx + (PSP and 10 or 21)' },
+  -- title screen: one 240x136 window (x 20..260) holds the king, the logo (moved left, psp.lua) and the menu;
+  -- "press start" sits under the logo, version text moves into the window, the Discord link goes away
+  { file = "code/menu.lua", layout = true,
+    old = '\t\t\trectfill(244-w/2-3,116-2,244+w/2+3,116+6,1)\n\t\t\tlprint(txt,244-w/2,116,5)',
+    new = '\t\t\tlocal cx, cy = PSP and 187 or 244, PSP and 112 or 116\n'
+       .. '\t\t\trectfill(cx-w/2-3,cy-2,cx+w/2+3,cy+6,1)\n\t\t\tlprint(txt,cx-w/2,cy,5)' },
+  { file = "code/menu.lua", layout = true,
+    old = 'lprint(s,1,1,2)', new = 'lprint(s,PSP and 22 or 1,PSP and 2 or 1,2)' },
+  { file = "code/menu.lua", layout = true,
+    old = 'local discord=mk_but(1, 9,', new = 'local discord=mk_but(PSP and -999 or 1, 9,' },
+  -- title menu grid (3 per row): left/right step one item, up/down a row
+  { file = "code/gamepad.lua", layout = true,
+    old = '\t\tif ingameover then\n',
+    new = '\t\tlocal psp_grid = PSP and psp_grid_menu and menu == psp_grid_menu\n\t\tif ingameover or psp_grid then\n' },
+  { file = "code/gamepad.lua", layout = true,
+    old = 'if btnrp("leftStickY+") then selectedOption = selectedOption + 1\n\t\telseif btnrp("leftStickY-") then selectedOption = selectedOption - 1 end',
+    new = 'if btnrp("leftStickY+") then selectedOption = selectedOption + (psp_grid and 3 or 1)\n'
+       .. '\t\telseif btnrp("leftStickY-") then selectedOption = selectedOption - (psp_grid and 3 or 1) end' },
 }
