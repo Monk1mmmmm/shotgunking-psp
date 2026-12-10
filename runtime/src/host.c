@@ -40,10 +40,54 @@ static void register_stubs(lua_State *L)
     }
 }
 
+/* --apitime: every native is wrapped to accumulate its own time and call count (reported with --perf) */
+int g_apitime;
+#define API_MAX 512
+static struct { const char *name; lua_CFunction f; uint64_t us; uint32_t n; } g_api[API_MAX];
+static int g_napi;
+
+static int api_timed(lua_State *L)
+{
+    int i = (int)lua_tointeger(L, lua_upvalueindex(1));
+    uint64_t t0 = plat_ticks_us();
+    int r = g_api[i].f(L);
+    g_api[i].us += plat_ticks_us() - t0;
+    g_api[i].n++;
+    return r;
+}
+static int api_cmp(const void *a, const void *b)
+{
+    const uint64_t x = *(const uint64_t *)((const char *)a + 2 * sizeof(void *)),
+                   y = *(const uint64_t *)((const char *)b + 2 * sizeof(void *));
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+void host_api_report(int frames)
+{
+    if (!g_apitime || !g_napi) return;
+    static int order[API_MAX];
+    uint64_t tot = 0;
+    for (int i = 0; i < g_napi; i++) { order[i] = i; tot += g_api[i].us; }
+    for (int i = 0; i < g_napi; i++)       /* selection sort by time, indices only */
+        for (int j = i + 1; j < g_napi; j++) if (g_api[order[j]].us > g_api[order[i]].us) { int t = order[i]; order[i] = order[j]; order[j] = t; }
+    fprintf(stderr, "[api] natives total %.2f ms/frame over %d frames\n", tot / 1000.0 / frames, frames);
+    for (int k = 0; k < 15 && k < g_napi; k++) {
+        int i = order[k];
+        if (!g_api[i].n) break;
+        fprintf(stderr, "[api]   %-12s %6.2f ms/frame %6.1f calls/frame\n", g_api[i].name, g_api[i].us / 1000.0 / frames,
+                g_api[i].n / (double)frames);
+    }
+    for (int i = 0; i < g_napi; i++) { g_api[i].us = 0; g_api[i].n = 0; }
+    (void)api_cmp;
+}
+
 void host_register(const luaL_Reg *fns)
 {
     for (; fns->name; fns++) {
-        lua_pushcfunction(G_L, fns->func);
+        if (g_apitime && g_napi < API_MAX) {
+            g_api[g_napi].name = fns->name; g_api[g_napi].f = fns->func;
+            lua_pushinteger(G_L, g_napi++);
+            lua_pushcclosure(G_L, api_timed, 1);
+        } else lua_pushcfunction(G_L, fns->func);
         lua_setglobal(G_L, fns->name);
     }
 }

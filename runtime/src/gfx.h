@@ -22,18 +22,6 @@ static inline int HX(int x) { return HS_HALF ? x + HS_AX : 2 * x; }
 static inline int HY(int y) { return HS_HALF ? y + HS_AY : 2 * y; }
 void surf_enable_hires(Surface *s);
 void gfx_half(int on, int ax, int ay);      /* ax,ay: anchor in target coords */
-/* write colour c to the buffer block of target pixel (x,y), bounds-checked */
-static inline void gfx_hblock(Surface *T, int x, int y, int c, const uint8_t *blend)
-{
-    int x0 = HX(x), x1 = HX(x + 1), y0 = HY(y), y1 = HY(y + 1);
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > T->hw) x1 = T->hw;
-    if (y1 > T->hh) y1 = T->hh;
-    for (int yy = y0; yy < y1; yy++)
-        for (int xx = x0; xx < x1; xx++) { uint8_t *p = &T->hpx[yy * T->hw + xx]; *p = blend[(*p << 8) | c]; }
-}
-
 typedef struct DrawState {
     Surface *target;
     int camx, camy;
@@ -51,6 +39,29 @@ typedef struct DrawState {
 } DrawState;
 
 extern DrawState *ST;
+#define ST_BLEND_ID (ST->blend_identity ? ST->blend : (const uint8_t *)0)
+/* write colour c to the buffer block of target pixel (x,y), bounds-checked */
+static inline void gfx_hblock(Surface *T, int x, int y, int c, const uint8_t *blend)
+{
+    if (!HS_HALF) {   /* common case: a full 2x2 block inside the buffer */
+        unsigned x0 = 2u * (unsigned)x, y0 = 2u * (unsigned)y;
+        if (x0 + 2 <= (unsigned)T->hw && y0 + 2 <= (unsigned)T->hh) {
+            uint8_t *p = &T->hpx[y0 * (unsigned)T->hw + x0], *q = p + T->hw;
+            if (blend == ST_BLEND_ID) { p[0] = p[1] = q[0] = q[1] = (uint8_t)c; return; }
+            p[0] = blend[(p[0] << 8) | c]; p[1] = blend[(p[1] << 8) | c];
+            q[0] = blend[(q[0] << 8) | c]; q[1] = blend[(q[1] << 8) | c];
+            return;
+        }
+    }
+    int x0 = HX(x), x1 = HX(x + 1), y0 = HY(y), y1 = HY(y + 1);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > T->hw) x1 = T->hw;
+    if (y1 > T->hh) y1 = T->hh;
+    for (int yy = y0; yy < y1; yy++)
+        for (int xx = x0; xx < x1; xx++) { uint8_t *p = &T->hpx[yy * T->hw + xx]; *p = blend[(*p << 8) | c]; }
+}
+
 extern uint32_t PAL_RGB[256];  /* ARGB */
 extern int PAL_N;
 extern uint8_t DISP_PAL[256];  /* display palette (window) */

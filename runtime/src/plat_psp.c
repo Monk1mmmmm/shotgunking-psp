@@ -295,3 +295,5 @@ void plat_fatal(const char *msg)
     }
     plat_shutdown();
 }
+
+uint64_t plat_ticks_us(void) { return sceKernelGetSystemTimeWide(); }

@@ -111,3 +111,40 @@ do
     end
   end
 end
+
+-- upe()/dre() run for every entity every frame: native versions (api_port.c) with the same steps.
+-- Their rare tween block is this function (same arithmetic as the game's).
+function psp_tween(e)
+  local c = min(e.twc + 1 / e.tws, 1)
+  cc = e.twcv and e.twcv(c) or c
+  e.x = e.sx + (e.ex - e.sx) * cc
+  e.y = e.sy + (e.ey - e.sy) * cc
+  if e.jmp then
+    local k = sin(c / 2) * e.jmp
+    local a = e.jma or -.25
+    e.x = e.x + cos(a) * k
+    e.y = e.y + sin(a) * k
+  end
+  if e.spiral then
+    local ray = sin(c / 2) * 80
+    local an = .5 + cc * 3
+    e.x = e.x + cos(an) * ray
+    e.y = e.y + sin(an) * ray
+  end
+  e.twc = c
+  if c == 1 then
+    e.twc, e.jmp, e.twcv = nil, nil, nil
+    local f = e.twf
+    if f then e.twf = nil f() end
+  end
+end
+if psp_all and all == psp_all and upe and dre then
+  upe, dre = psp_entity_fns()
+  -- entities track their "c_*" counters (see psp_counters): only mke() entities, the ones upe() walks
+  local _mke = mke
+  function mke(...)
+    local e = _mke(...)
+    psp_track(e)
+    return e
+  end
+end

@@ -11,6 +11,8 @@ int  host_call_global(const char *fn);  /* call _init/_update/_draw if defined; 
 void host_shutdown(void);
 void host_prof_start(void);   /* Lua sampling profiler (--luaprof) */
 void host_prof_report(void);
+extern int g_apitime;          /* --apitime: time every native */
+void host_api_report(int frames);
 
 /* registration helper for API modules: overrides stubs */
 void host_register(const luaL_Reg *fns);

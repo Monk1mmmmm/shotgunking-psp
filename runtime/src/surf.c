@@ -103,6 +103,41 @@ void sheet_set(Surface *s)
 
 static inline void plot_s(int x, int y, uint8_t s) { gfx_sprite_px(x, y, s); }
 
+/* a clipped run of sprite pixels src[0], src[step], ... to target (tx..tx+n-1, ty). 2x buffer fast path: colours
+   through a per-run cache (sfillp without pattern -> palt -> drawpal), then whole 2x2 blocks; else per pixel */
+static void blit_run(const uint8_t *src, int step, int n, int tx, int ty)
+{
+    Surface *T = ST->target;
+    if (!T->hpx || HS_HALF || tx < 0 || ty < 0 || 2 * (tx + n) > T->hw || 2 * ty + 2 > T->hh) {
+        for (int i = 0; i < n; i++, src += step) plot_s(tx + i, ty, *src);
+        return;
+    }
+    static int16_t lut[256];
+    static uint8_t seen[256];
+    static uint8_t gen;
+    if (++gen == 0) { memset(seen, 0, sizeof seen); gen = 1; }
+    const uint8_t *bl = ST->blend;
+    int ident = ST->blend_identity, hw = T->hw;
+    uint8_t *p = T->hpx + (size_t)(2 * ty) * hw + 2 * tx;
+    for (int i = 0; i < n; i++, src += step, p += 2) {
+        uint8_t sc = *src;
+        int c;
+        if (seen[sc] == gen) c = lut[sc];
+        else {
+            uint32_t e = ST->sfillp[sc];
+            if (e >> 16) { c = gfx_sprite_color(tx + i, ty, sc); }      /* patterned: position dependent */
+            else { c = ST->palt[(uint8_t)e] ? -1 : ST->drawpal[(uint8_t)e]; seen[sc] = gen; lut[sc] = (int16_t)c; }
+        }
+        if (c < 0) continue;
+        uint8_t *q = p + hw;
+        if (ident) { p[0] = p[1] = q[0] = q[1] = (uint8_t)c; }
+        else {
+            p[0] = bl[(p[0] << 8) | c]; p[1] = bl[(p[1] << 8) | c];
+            q[0] = bl[(q[0] << 8) | c]; q[1] = bl[(q[1] << 8) | c];
+        }
+    }
+}
+
 /* spr 3-arg: one cell, clip clamp only */
 void spr_cell(unsigned n, int x, int y)
 {
@@ -119,14 +154,11 @@ void spr_cell(unsigned n, int x, int y)
     if (y < ST->cy0) { ph -= ST->cy0 - y; sy += ST->cy0 - y; y = ST->cy0; }
     if (x + pw > ST->cx1 + 1) pw = ST->cx1 + 1 - x;
     if (y + ph > ST->cy1 + 1) ph = ST->cy1 + 1 - y;
+    int i0 = sx < 0 ? -sx : 0, i1 = sx + pw > sh->w ? sh->w - sx : pw;
     for (int j = 0; j < ph; j++) {
         int srow = sy + j;
         if (srow < 0 || srow >= sh->h) continue;
-        for (int i = 0; i < pw; i++) {
-            int scol = sx + i;
-            if (scol < 0 || scol >= sh->w) continue;
-            plot_s(x + i, y + j, sh->px[srow * sh->w + scol]);
-        }
+        if (i1 > i0) blit_run(sh->px + srow * sh->w + sx + i0, 1, i1 - i0, x + i0, y + j);
     }
 }
 
@@ -148,14 +180,16 @@ void spr_ext(unsigned n, int x, int y, double w, double h, int fx, int fy)
     if (y < ST->cy0) { ph -= ST->cy0 - y; if (!fy) sy += ST->cy0 - y; y = ST->cy0; }
     if (x + pw > ST->cx1 + 1) { if (fx) sx += (x + pw) - (ST->cx1 + 1); pw = ST->cx1 + 1 - x; }
     if (y + ph > ST->cy1 + 1) { if (fy) sy += (y + pw) - (ST->cy1 + 1); ph = ST->cy1 + 1 - y; } /* original bug: pw */
+    /* columns i whose source column is inside the sheet form one contiguous range */
+    int i0 = 0, i1 = pw;
+    if (!fx) { if (sx < 0) i0 = -sx; if (sx + pw > sh->w) i1 = sh->w - sx; }
+    else { if (sx + pw > sh->w) i0 = sx + pw - sh->w; if (sx < 0) i1 = pw + sx; }
     for (int j = 0; j < ph; j++) {
         int srow = fy ? sy + ph - 1 - j : sy + j;
-        if (srow < 0 || srow >= sh->h) continue;
-        for (int i = 0; i < pw; i++) {
-            int scol = fx ? sx + pw - 1 - i : sx + i;
-            if (scol < 0 || scol >= sh->w) continue;
-            plot_s(x + i, y + j, sh->px[srow * sh->w + scol]);
-        }
+        if (srow < 0 || srow >= sh->h || i1 <= i0) continue;
+        const uint8_t *row = sh->px + srow * sh->w;
+        if (fx) blit_run(row + sx + pw - 1 - i0, -1, i1 - i0, x + i0, y + j);
+        else blit_run(row + sx + i0, 1, i1 - i0, x + i0, y + j);
     }
 }
 
@@ -175,10 +209,7 @@ void sspr6(int sx, int sy, int sw, int sh_, int dx, int dy)
     if (dy < ST->cy0) { sy += ST->cy0 - dy; h -= ST->cy0 - dy; dy = ST->cy0; }
     if (sx < 0) { w += sx; dx -= sx; sx = 0; }
     if (sy < 0) { h += sy; dy -= sy; sy = 0; }
-    for (int j = 0; j < h; j++) {
-        const uint8_t *row = sh->px + (sy + j) * sh->w + sx;
-        for (int i = 0; i < w; i++) plot_s(dx + i, dy + j, row[i]);
-    }
+    for (int j = 0; j < h; j++) blit_run(sh->px + (sy + j) * sh->w + sx, 1, w, dx, dy + j);
 }
 
 void sspr8(int sx, int sy, int sw, int sh_, int dx, int dy, int dw, int dh)
@@ -208,6 +239,12 @@ void sspr8(int sx, int sy, int sw, int sh_, int dx, int dy, int dw, int dh)
         int iy = (int)fy;
         if (iy >= SH) break;
         double fx = sx + i0 * stx;
+        if (stx == 1.0 && gx == 1) {   /* unscaled columns: one run */
+            int ix0 = (int)fx, n = nx - i0;
+            if (ix0 + n > SW) n = SW - ix0;
+            if (n > 0) blit_run(sh->px + iy * SW + ix0, 1, n, dx + i0, ty);
+            continue;
+        }
         for (int i = i0; i < nx; i++, fx += stx) {
             int ix = (int)fx;
             if (ix >= SW) break;

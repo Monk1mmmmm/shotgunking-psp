@@ -214,3 +214,5 @@ void plat_fatal(const char *msg)
     fprintf(stderr, "error: %s\n", msg);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Shotgun King", msg, NULL);
 }
+
+uint64_t plat_ticks_us(void) { return SDL_GetTicksNS() / 1000; }
