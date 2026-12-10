@@ -12,16 +12,25 @@ static int ring_i;
 void time_reset(void) { start_ms = last_ms = plat_ticks(); }
 uint32_t time_limit_ms(void) { return limit_ms; }
 
+/* The limiter sleeps to an absolute frame boundary (next_ms), so frames that ran late (a slow draw) are paid
+   back by the following quick ones (e.g. update-only frames under frameskip) instead of every frame taking at
+   least limit_ms: with a relative sleep the skipping loop in main.c never caught up and always drew 1 frame in 3. */
+static uint32_t next_ms;
 void time_turnover(void)
 {
     uint32_t now = plat_ticks(), raw = now - last_ms, frame;
     ring_i = (ring_i + 1) & 63;
     ring_raw[ring_i] = raw;
-    if (raw < limit_ms) {
-        plat_delay(last_ms + limit_ms - now);
-        uint32_t now2 = plat_ticks();
-        frame = now2 - last_ms; last_ms = now2;
-    } else { frame = raw; last_ms = now; }
+    if (!limit_ms) { frame = raw; last_ms = now; next_ms = now; }
+    else {
+        if (!next_ms || (int32_t)(now - next_ms) > 100) next_ms = now;   /* first frame / hopelessly behind */
+        next_ms += limit_ms;
+        if ((int32_t)(next_ms - now) > 0) {
+            plat_delay(next_ms - now);
+            uint32_t now2 = plat_ticks();
+            frame = now2 - last_ms; last_ms = now2;
+        } else { frame = raw; last_ms = now; }
+    }
     ring_frame[ring_i] = frame;
     g_dt = frame / 1000.0;
 }

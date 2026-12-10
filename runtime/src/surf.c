@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include "surf.h"
 #include "img.h"
 #include <math.h>
@@ -108,13 +109,37 @@ static inline void plot_s(int x, int y, uint8_t s) { gfx_sprite_px(x, y, s); }
 static void blit_run(const uint8_t *src, int step, int n, int tx, int ty)
 {
     Surface *T = ST->target;
-    if (!T->hpx || HS_HALF || tx < 0 || ty < 0 || 2 * (tx + n) > T->hw || 2 * ty + 2 > T->hh) {
-        for (int i = 0; i < n; i++, src += step) plot_s(tx + i, ty, *src);
-        return;
-    }
     static int16_t lut[256];
     static uint8_t seen[256];
     static uint8_t gen;
+    if (T->hpx && HS_HALF) {   /* half mode (1x art in the 2x buffer): one buffer pixel per sprite pixel */
+        int hx = tx + HS_AX, hy = ty + HS_AY;
+        if (hx < 0 || hy < 0 || hx + n > T->hw || hy >= T->hh) {
+            for (int i = 0; i < n; i++, src += step) plot_s(tx + i, ty, *src);
+            return;
+        }
+        if (++gen == 0) { memset(seen, 0, sizeof seen); gen = 1; }
+        const uint8_t *bl = ST->blend;
+        int ident = ST->blend_identity;
+        uint8_t *p = T->hpx + (size_t)hy * T->hw + hx;
+        for (int i = 0; i < n; i++, src += step, p++) {
+            uint8_t sc = *src;
+            int c;
+            if (seen[sc] == gen) c = lut[sc];
+            else {
+                uint32_t e = ST->sfillp[sc];
+                if (e >> 16) { c = gfx_sprite_color(tx + i, ty, sc); }
+                else { c = ST->palt[(uint8_t)e] ? -1 : ST->drawpal[(uint8_t)e]; seen[sc] = gen; lut[sc] = (int16_t)c; }
+            }
+            if (c < 0) continue;
+            *p = ident ? (uint8_t)c : bl[(*p << 8) | c];
+        }
+        return;
+    }
+    if (!T->hpx || tx < 0 || ty < 0 || 2 * (tx + n) > T->hw || 2 * ty + 2 > T->hh) {
+        for (int i = 0; i < n; i++, src += step) plot_s(tx + i, ty, *src);
+        return;
+    }
     if (++gen == 0) { memset(seen, 0, sizeof seen); gen = 1; }
     const uint8_t *bl = ST->blend;
     int ident = ST->blend_identity, hw = T->hw;
@@ -288,16 +313,23 @@ static void rotated_blit(int ssx, int ssy, double BW, double BH, int iw, int ih,
     if (y1 > ST->cy1) y1 = ST->cy1;
     if (x0 < ST->cx0) x0 = ST->cx0;
     if (x1 > ST->cx1) x1 = ST->cx1;
-    for (int Y = y0; Y <= y1; Y++)
-        for (int X = x0; X <= x1; X++) {
-            double du = X - ox, dv = Y - oy;
-            int lx = (int)((c * du + s * dv) / sx + px + 0.25);
-            int ly = (int)((c * dv - s * du) / sy + py + 0.25);
+    /* lx, ly are linear in X: per row, start values in double, then 32.32 fixed-point steps (the PSP has no
+       double FPU: two soft-float divisions per pixel made a rotated 16x16 sprite cost ~1 ms) */
+    const double FX = 4294967296.0;
+    int64_t dlx = (int64_t)(c / sx * FX), dly = (int64_t)(-s / sy * FX);
+    for (int Y = y0; Y <= y1; Y++) {
+        double du = x0 - ox, dv = Y - oy;
+        int64_t flx = (int64_t)(((c * du + s * dv) / sx + px + 0.25) * FX);
+        int64_t fly = (int64_t)(((c * dv - s * du) / sy + py + 0.25) * FX);
+        for (int X = x0; X <= x1; X++, flx += dlx, fly += dly) {
+            int lx = flx >= 0 ? (int)(flx >> 32) : -(int)((-flx) >> 32);   /* (int) truncates toward 0 */
+            int ly = fly >= 0 ? (int)(fly >> 32) : -(int)((-fly) >> 32);
             if (lx >= 0 && lx < iw && ly >= 0 && ly < ih) {
                 int gxp = ssx + lx, gyp = ssy + ly;
                 if (gxp >= 0 && gxp < sh->w && gyp >= 0 && gyp < sh->h) plot_s(X, Y, sh->px[gyp * sh->w + gxp]);
             }
         }
+    }
 }
 
 void aspr(unsigned n, int x, int y, double a, double w, double h, double sx, double sy, double px, double py)
