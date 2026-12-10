@@ -27,4 +27,6 @@ void api_input_register(lua_State *L);
 void api_text_register(lua_State *L);
 void api_audio_register(lua_State *L);
 void api_port_register(lua_State *L);
+extern char host_last_error[1024];   /* last Lua error + traceback, for the fatal screen */
+
 #endif

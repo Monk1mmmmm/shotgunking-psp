@@ -18,7 +18,8 @@
 PSP_MODULE_INFO("ShotgunKing", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 PSP_MAIN_THREAD_STACK_SIZE_KB(256);
-PSP_HEAP_SIZE_KB(-1024);   /* all user RAM but 1 MB (threads, audio) */
+PSP_HEAP_SIZE_KB(-1);             /* negative: all free user RAM but the threshold below (cglue ignores the value) */
+PSP_HEAP_THRESHOLD_SIZE_KB(2048);  /* kept out of the heap for the kernel (threads, I/O, audio); default is 512 KB */
 #define PSP_SAVE_DIR "ms0:/PSP/SAVEDATA/SHOTGUNKING"
 #endif
 
@@ -27,6 +28,7 @@ static int g_perf, prof_from = -1, g_skip, g_nskip, gc_pause, gc_stepmul;
 int main(int argc, char **argv)
 {
 #ifdef __PSP__
+    fprintf(stderr, "[perf] start: kernel free %d KB\n", (int)(sceKernelTotalFreeMemSize() >> 10));
     /* EBOOT dir mirrors the repo layout (tools/package_psp.py): extracted/{data,exe_lua,builtin_fonts},
        runtime/lua/psp.lua and lang/; saves go to SAVEDATA */
     /* optional args.txt next to the EBOOT: extra command-line options (testing: --apitime, --frameskip 0 ...) */
@@ -78,6 +80,9 @@ int main(int argc, char **argv)
 #endif
     if (host_init(argc, argv)) { plat_fatal("boot failed (see stderr)"); return 1; }
     fprintf(stderr, "[perf] host_init done at %u ms\n", (unsigned)plat_ticks());
+#ifdef __PSP__
+    fprintf(stderr, "[perf] kernel free %d KB (max block %d KB)\n", (int)(sceKernelTotalFreeMemSize() >> 10), (int)(sceKernelMaxFreeMemSize() >> 10));
+#endif
     if (prof_from == 0) host_prof_start();   /* --luaprof 0: include _init */
     if (host_call_global("_init")) return 1;
     fprintf(stderr, "[perf] boot done at %u ms\n", (unsigned)plat_ticks());

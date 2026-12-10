@@ -14,6 +14,7 @@
 #include <pspdebug.h>
 #include <pspgu.h>
 #include <malloc.h>
+#include "host.h"
 #include "gfx.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -328,9 +329,12 @@ void plat_fatal(const char *msg)
     plat_init();
     if (g_gu) { sceGuDisplay(GU_FALSE); sceGuTerm(); g_gu = 0; }
     fprintf(stderr, "error: %s\n", msg);
+    /* the user has no stderr on hardware: keep the error next to the EBOOT and show it */
+    FILE *lf = fopen("error.txt", "w");
+    if (lf) { fprintf(lf, "%s\n%s\n", msg, host_last_error); fclose(lf); }
     pspDebugScreenInit();
-    pspDebugScreenSetXY(0, 2);
-    pspDebugScreenPrintf("Shotgun King\n\n%s\n\nPress X to exit.", msg);
+    pspDebugScreenSetXY(0, 1);
+    pspDebugScreenPrintf("Shotgun King\n\n%s\n\n%.900s\n\nSaved to error.txt. Press X to exit.", msg, host_last_error);
     SceCtrlData c;
     for (int i = 0; i < 6000 && !g_quit; i++) {   /* ~100 s */
         sceCtrlPeekBufferPositive(&c, 1);

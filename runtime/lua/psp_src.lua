@@ -7,6 +7,16 @@ return {
   { file = "code.lua",
     old = 'for v,n in pairs(e) do\tif sub(v,1,2)=="c_" then\n\t\tn=n+(e.rev_c and 1 or -1)\n\t\te[v]= n>0 and n or nil\n\n\tend end',
     new = 'psp_counters(e, e.rev_c)' },
+  -- mk_but upd (~70 buttons on the board, every frame): force_aim read once per frame (psp.lua), and while the
+  -- cursor is still, a button the cursor is not over re-checks its hover box every 4th frame only
+  { file = "code.lua",
+    old = '\t\tif btn"force_aim" then return end\n\t\tif cancel_but then return end\n',
+    new = '\t\tif psp_force_aim then return end\n\t\tif cancel_but then return end\n'
+       .. '\t\tif psp_still and not inside and (psp_fc + (e.psp_k or 0)) % 4 ~= 0 then return end\n' },
+  -- boot: the 3.5 s publisher intro can be skipped with X, O or Start after its first half second
+  { file = "../../punkcake/punkcake_intro.lua", layout = true,
+    old = '  while t() < startt + 3.5 do\n',
+    new = '  while t() < startt + 3.5 and not (PSP and t() > startt + .5 and (btn"c:a" or btn"c:b" or btn"c:start")) do\n' },
   -- lang.lua: the "key:N:text" pattern on every language-file line (backtracking .+ is slow on the PSP)
   { file = "code/lang.lua",
     old = 'match(s, "(.+):(%d+):(.+)")',
@@ -48,4 +58,33 @@ return {
     old = 'if btnrp("leftStickY+") then selectedOption = selectedOption + 1\n\t\telseif btnrp("leftStickY-") then selectedOption = selectedOption - 1 end',
     new = 'if btnrp("leftStickY+") then selectedOption = selectedOption + (psp_grid and 3 or 1)\n'
        .. '\t\telseif btnrp("leftStickY-") then selectedOption = selectedOption - (psp_grid and 3 or 1) end' },
+  -- rank select inside the title window (x 20..260, y 0..136): column at x 190, Start and Back side by side
+  { file = "code/menu.lua", layout = true,
+    old = '\tlocal bx=240\n', new = '\tlocal bx=PSP and 186 or 240\n' },
+  { file = "code/menu.lua", layout = true,
+    old = '\tlocal y=(MCH-th)/2\n\tlocal wt=0\n\tfor e in all(elements) do\n\t\te.y=y+MCH\n',
+    new = '\tif PSP then th = psp_rank_layout(elements, ec) end\n'
+       .. '\tlocal y=((PSP and 136 or MCH)-th)/2\n\tlocal wt=0\n\tfor e in all(elements) do\n'
+       .. '\t\tif e.psp_side then y=y-e.ph-ec end\n\t\te.y=y+MCH\n' },
+  -- board 4 px higher than the desktop's (MCH-h)/2+4 so the whole board and its bottom band fit 136 px
+  { file = "code.lua", layout = true, all = true,
+    old = 'board_y=(MCH-ymax*SQ)/2+4--+8', new = 'board_y=(MCH-ymax*SQ)/2+(PSP and 0 or 4)--+8' },
+  -- souls slots: two per row in the right column instead of one tall stack (keeps FLOOR and the rank badge clear)
+  { file = "code.lua", layout = true, all = true,
+    old = 'mvt(sl,sl.x,board.y+ymax*8+i*32-#souls*16,30)',
+    new = 'if PSP then mvt(sl,psp_soul_pos(i,#souls)) else mvt(sl,sl.x,board.y+ymax*8+i*32-#souls*16,30) end' },
+  -- credits: panel centred in the title window (x 20..260) instead of the 320-wide screen's right half
+  { file = "code/menu.lua", layout = true,
+    old = '\tlocal e=mke(0,230,14)\n', new = '\tlocal e=mke(0,PSP and 140 or 230,14)\n' },
+  { file = "code/menu.lua", layout = true, all = true,
+    old = '(MCW/2-10)+(MCW/2-w)/2', new = '(PSP and 60 or MCW/2-10)+(MCW/2-w)/2' },
+  { file = "code/menu.lua", layout = true,
+    old = '\tlocal x,y=MCW-35,MCH-20\n', new = '\tlocal x,y=PSP and 222 or MCW-35,PSP and 122 or MCH-20\n' },
+  -- codex at 2x on the 240x136 screen: 5 card columns, detail panel to their right
+  { file = "code/codex.lua", layout = true,
+    old = '\tlocal xmax=8\n', new = '\tlocal xmax=PSP and 5 or 8\n' },
+  -- ... the achievements tab then overlaps the fireplace picture: draw it as the picture's child, on top
+  { file = "code/codex.lua", layout = true,
+    old = 'add_child(bg,achb)',
+    new = 'if PSP then achb.x,achb.y=achb.x-pan_bg.x,achb.y-pan_bg.y add_child(pan_bg,achb) else add_child(bg,achb) end' },
 }

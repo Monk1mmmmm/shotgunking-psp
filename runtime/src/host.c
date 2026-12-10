@@ -173,6 +173,8 @@ static int msgh(lua_State *L)
     return 1;
 }
 
+char host_last_error[1024];
+
 static int pcall_tb(lua_State *L, int nargs, int nres)
 {
     int base = lua_gettop(L) - nargs;
@@ -181,7 +183,9 @@ static int pcall_tb(lua_State *L, int nargs, int nres)
     int r = lua_pcall(L, nargs, nres, base);
     lua_remove(L, base);
     if (r) {
-        fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
+        const char *e = lua_tostring(L, -1);
+        fprintf(stderr, "[lua error] %s\n", e ? e : "?");
+        snprintf(host_last_error, sizeof host_last_error, "%s", e ? e : "(non-string error)");
         lua_pop(L, 1);
     }
     return r;

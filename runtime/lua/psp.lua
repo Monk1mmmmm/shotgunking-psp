@@ -61,7 +61,7 @@ local function update_pan()
   elseif man_mx and (mx ~= man_mx or my ~= man_my) then
     man_mx = nil
   end
-  if title and not title.dead and title.y > -20 and not codex then   -- title screen: fixed window (see below)
+  if title and not title.dead and not codex then   -- title screen and its menus: fixed window (see below)
     pan_tx, pan_ty, man_mx = TITLE_PAN_X, 0, nil
   elseif not man_mx and mx and my and mx >= 0 and my >= 0 then
     local x0, x1, y0, y1 = mx - 12, mx + 12, my - 10, my + 10
@@ -80,9 +80,27 @@ local function update_pan()
   if abs(pan_ty - pan_y) < .5 then pan_y = pan_ty end
   psp_pan(pan_x, pan_y)
 end
+-- per-frame inputs for the mk_but patch (psp_src.lua): cursor still and no click -> idle buttons skip frames
+psp_fc, psp_force_aim, psp_still = 0, false, false
+local lmx, lmy, lcm
+local function but_frame()
+  psp_fc = psp_fc + 1
+  psp_force_aim = btn("force_aim")
+  psp_still = mx == lmx and my == lmy and ctrl_mode == lcm and not (mcl or mcr or mlb)
+  lmx, lmy, lcm = mx, my, ctrl_mode
+end
+local _mk_but = mk_but
+local but_k = 0
+function mk_but(...)
+  local e = _mk_but(...)
+  but_k = (but_k + 1) % 4
+  if e then e.psp_k = but_k end
+  return e
+end
 local _psp_update = _update
 function _update(...)
   update_pan()
+  but_frame()
   return _psp_update(...)
 end
 
@@ -92,7 +110,12 @@ local function full_view(f)
     return f(...)
   end
 end
-init_menu, init_credits, init_codex = full_view(init_menu), full_view(init_credits), full_view(init_codex)
+init_menu, init_credits = full_view(init_menu), full_view(init_credits)
+local _init_codex = init_codex
+function init_codex(...)   -- laid out for 240x136 (psp_src.lua)
+  psp_board_view()
+  return _init_codex(...)
+end
 init_achievements, init_intro = full_view(init_achievements), full_view(init_intro)
 -- story vignettes: a 128x64 picture and a text column, laid out for 2x (psp_src.lua)
 local _init_vig = init_vig
@@ -103,16 +126,7 @@ end
 if init_charnier then init_charnier = full_view(init_charnier) end
 
 -- ---------------------------------------------------------------- board position
--- init_game/new_level compute board_y=(MCH-h)/2+4 = 8; use 4 so the board's bottom band stays visible
-local function with_board_up(f)
-  return function(...)
-    local m = MCH
-    MCH = MCH - 8
-    local r = { f(...) }
-    MCH = m
-    return unpack(r)
-  end
-end
+-- init_game/new_level compute board_y=(MCH-h)/2+4 = 8; psp_src.lua drops the +4 so the board's bottom band shows
 
 -- ---------------------------------------------------------------- card slots: rows of 4 at 1x
 -- slot anchor in game px = PSP px / 2; a 24x32 card at 1x covers 12x16 game px
@@ -237,7 +251,7 @@ end
 
 -- ---------------------------------------------------------------- hook init_game / new_level
 local _init_game = init_game
-init_game = with_board_up(function(...)
+function init_game(...)
   psp_board_view()
   local m = mode
   local own = m and not m.get_slot_data
@@ -247,12 +261,16 @@ init_game = with_board_up(function(...)
   for sl in all(card_slots or {}) do sl.dr = half_dr(sl.dr) end
   if inter and inter.dr then inter.dr = psp_inter(inter.dr) end
   return unpack(r)
-end)
+end
 
-new_level = with_board_up(new_level)
 
 -- souls slots center on the board's midline; draw them 8 px lower so the "SOULS" label clears the
 -- third row of enemy card slots
+function psp_soul_pos(i, n)
+  local col, row, rows = i % 2, flr(i / 2), flr((n + 1) / 2)
+  local x = n == 1 and board_x + 8 * SQ + 7 or board_x + 8 * SQ + 2 + col * 26
+  return x, board.y + ymax * 8 - rows * 16 + row * 32, 30
+end
 local _add_soul_slot = add_soul_slot
 function add_soul_slot(...)
   local r = { _add_soul_slot(...) }
@@ -327,6 +345,28 @@ function init_menu(...)
   if title then title.x = -57 end
   return unpack(r)
 end
+-- rank select: the last two elements (Start, Back buttons) side by side; returns the stacked height
+function psp_rank_layout(el, ec)
+  local n = #el
+  local st, bk = el[n - 1], el[n]
+  if st and bk then
+    st.x, bk.x = st.x - 34, bk.x + 34
+    bk.psp_side = true
+  end
+  local th = 0
+  for e in all(el) do if not e.psp_side then th = th + e.ph + ec end end
+  return th - ec
+end
+
+-- other title menus (play, options...): column at the window's right, description box at its left
+local sub_menu
+local _mk_hint_but = mk_hint_but
+function mk_hint_but(x, y, w, h, str, a, b, c, d)
+  if sub_menu and type(d) == "table" and d.center_y then
+    d.x, d.y = 24, 92
+  end
+  return _mk_hint_but(x, y, w, h, str, a, b, c, d)
+end
 local main_menu_i
 local _mk_menu_but = mk_menu_but
 function mk_menu_but(id, x, y, w, h, ...)
@@ -339,6 +379,7 @@ function mk_menu_but(id, x, y, w, h, ...)
     y = 106 + row * 13
     w = 45
   end
+  if sub_menu then x = x - 24 end
   return _mk_menu_but(id, x, y, w, h, ...)
 end
 
@@ -357,6 +398,12 @@ function open_menu(a, ...)
     local r = { _open_menu(a, ...) }
     main_menu_i = nil
     psp_grid_menu = menu
+    return unpack(r)
+  end
+  if not ingame and MCW == 320 and title and not title.dead then   -- title submenus: centred in the window
+    sub_menu, MCH = true, 136
+    local r = { _open_menu(a, ...) }
+    sub_menu, MCH = nil, 180
     return unpack(r)
   end
   return _open_menu(a, ...)
