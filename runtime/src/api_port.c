@@ -9,9 +9,11 @@
 #include "gfx.h"
 #include "surf.h"
 #include <stdlib.h>
+#include <stdint.h>
 #include "lstate.h"
 #include "lobject.h"
 #include "ltable.h"
+#include "lgc.h"
 #include <string.h>
 #include <math.h>
 
@@ -431,6 +433,175 @@ static int l_psp_hdist(lua_State *L)
     return 1;
 }
 
+/* ---- RNG: the prelude's xorshift generator (srand / rnd / irnd / init_rng) in C ----
+   Same state, steps and results as the Lua, whose arithmetic was double precision with LuaBitOp conversions:
+   tobit() keeps the low 32 bits of the number rounded to an integer, and (y*2+1)*v is a double product (rounded
+   to 53 bits) before band(). Done here on 32-bit integers and C doubles, so a float Lua build (PSP) draws the
+   same sequence from the same seed, and rnd(n) stays below n. */
+static int32_t rng_x = 123456789, rng_y = 362436069, rng_z = 521288629, rng_w = 88675123, rng_v = 886756453;
+static int32_t rng_sti, rng_sri;
+static int32_t tobit_d(double n)
+{
+    union { double d; uint64_t b; } u;
+    u.d = n + 6755399441055744.0;   /* 2^52 + 2^51 */
+    return (int32_t)(uint32_t)u.b;
+}
+static int32_t shl32(int32_t a, int n) { return (int32_t)((uint32_t)a << n); }
+static int32_t shr32(int32_t a, int n) { return (int32_t)((uint32_t)a >> n); }
+static void rng_seed(double seed)
+{
+    int32_t x = tobit_d(seed);
+    rng_x = x;
+    rng_y = 362436069 ^ (x ^ shl32(x, 3));
+    rng_z = 521288629 ^ (x ^ shl32(x, 5));
+    rng_w = 88675123 ^ (x ^ shl32(x, 7));
+    rng_v = 886756453 ^ (x ^ shl32(x, 11));
+}
+static int g_rnglog = -1, g_rngn;
+static lua_State *g_rngL;
+static int32_t rng_raw(void)
+{
+    if (g_rnglog < 0) g_rnglog = getenv("SUGAR_RNGLOG") != NULL;
+    if (g_rnglog && g_rngL) {
+        lua_Debug ar;
+        if (lua_getstack(g_rngL, 1, &ar) && lua_getinfo(g_rngL, "Sl", &ar))
+            fprintf(stderr, "[rng] %d %s:%d\n", ++g_rngn, ar.short_src, ar.currentline);
+    }
+    int32_t t = rng_x ^ shr32(rng_x, 7);
+    rng_x = rng_y; rng_y = rng_z; rng_z = rng_w; rng_w = rng_v;
+    rng_v = (rng_v ^ shl32(rng_v, 6)) ^ (t ^ shl32(t, 13));
+    double p = ((double)rng_y * 2 + 1) * (double)rng_v;
+    return tobit_d(p) & 0x7fffffff;
+}
+static double numor_d(lua_State *L, int i, double b)
+{
+    int ok;
+    lua_Number n = lua_tonumberx(L, i, &ok);
+    return ok ? (double)n : b;
+}
+static int l_psp_rnd(lua_State *L)
+{
+    g_rngL = L;
+    if (lua_gettop(L) >= 1 && lua_toboolean(L, 1)) {
+        if (lua_type(L, 1) == LUA_TTABLE) {
+            double len = (double)luaL_len(L, 1);
+            double r = (double)rng_raw();
+            if (len == 0) { lua_pushnil(L); return 1; }      /* r % 0 is nan in the Lua: n[nan] is nil */
+            double k = r - floor(r / len) * len + 1;
+            lua_pushnumber(L, (lua_Number)k);
+            lua_gettable(L, 1);
+            return 1;
+        }
+        double n = numor_d(L, 1, 1);
+        double r = (double)rng_raw() * (1.0 / 2147483648.0) * n;
+        lua_Number v = (lua_Number)r;
+#if defined(LUA_NUMBER_FLOAT)
+        if (n > 0 && v >= (lua_Number)n) v = nextafterf((float)n, 0);   /* float rounding must not reach n */
+        if (n < 0 && v <= (lua_Number)n) v = nextafterf((float)n, 0);
+#endif
+        lua_pushnumber(L, v);
+        return 1;
+    }
+#if defined(LUA_NUMBER_FLOAT)
+    /* rnd() with no argument is a 31-bit integer, used by the game as a seed (seer.seed + mode.turns): a float
+       holds 24 bits, so the + turns would be lost. Keep 24 random bits. */
+    lua_pushnumber(L, (lua_Number)(rng_raw() & 0xffffff));
+#else
+    lua_pushnumber(L, (lua_Number)rng_raw());
+#endif
+    return 1;
+}
+static int l_psp_irnd(lua_State *L)
+{
+    g_rngL = L;
+    double n = numor_d(L, 1, 1);
+    if (n == 0) n = 1;
+    double r = (double)rng_raw();
+    lua_pushnumber(L, (lua_Number)floor(r - floor(r / n) * n));
+    return 1;
+}
+static int l_psp_srand(lua_State *L)
+{
+    g_rngL = L;
+    if (lua_gettop(L) >= 1 && lua_toboolean(L, 1)) { rng_seed(numor_d(L, 1, 0)); return 0; }
+    rng_sri++;
+    int32_t seed = rng_sti ^ (rng_sri ^ shl32(rng_sri, 17));
+    rng_seed((double)(rng_raw() ^ seed));
+    return 0;
+}
+static int l_psp_init_rng(lua_State *L)
+{
+    lua_getglobal(L, "t"); lua_call(L, 0, 1);
+    double ms = floor((double)lua_tonumber(L, -1) * 1000);
+    lua_getglobal(L, "rawtime"); lua_call(L, 0, 1);
+    rng_sti = tobit_d(ms) ^ tobit_d((double)lua_tonumber(L, -1));
+    lua_pop(L, 2);
+    lua_settop(L, 0);
+    return l_psp_srand(L);
+}
+
+/* quit(): the main menu's Quit was a stub (did nothing). Back to the XMB on the PSP, exit elsewhere. Saves are
+   written by the game as it goes, and fclose'd per write. */
+static int l_quit(lua_State *L)
+{
+    (void)L;
+    plat_shutdown();
+    exit(0);
+    return 0;
+}
+
+/* draw_game's depth lists: local a={} for i=0,15 do add(a,{}) end for e in all(ents) do add(a[e.dp+1],e) end
+   (~200 entities per drawn frame). The 16 lists were made anew each frame and grew by reallocation, and each
+   step was two C calls. psp_buckets(ents) refills the same 16 lists (kept between frames, emptied first: only
+   draw_game holds them, for the frame) on the tables' internals. Nothing is removed meanwhile, so all() is a
+   plain walk to the first nil. Anything unusual (dp not a whole number, outside 0..15) takes the API path,
+   which errors like the Lua. */
+static TString *g_dp_key;
+static int g_lists_ref = LUA_NOREF;
+static int l_psp_buckets(lua_State *L)
+{
+    argtype(L, 1, LUA_TTABLE, "psp_buckets");
+    lua_settop(L, 1);
+    if (!g_dp_key) {
+        lua_pushliteral(L, "dp");
+        g_dp_key = rawtsvalue(L->top - 1);
+        luaL_ref(L, LUA_REGISTRYINDEX);             /* keeps the string alive */
+        lua_createtable(L, 16, 0);
+        for (int k = 1; k <= 16; k++) { lua_createtable(L, 64, 0); lua_rawseti(L, -2, k); }
+        g_lists_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_lists_ref);  /* 2: the lists */
+    Table *lists = hvalue(L->top - 1);
+    for (int k = 1; k <= 16; k++) {
+        Table *t = hvalue(luaH_getint(lists, k));
+        for (int n = luaH_getn(t); n > 0; n--) setnilvalue((TValue *)luaH_getint(t, n));
+    }
+    Table *ents = hvalue(L->top - 2);
+    for (int i = 1;; i++) {
+        const TValue *e = luaH_getint(ents, i);
+        if (ttisnil(e)) break;
+        if (ttistable(e)) {
+            const TValue *dp = luaH_getstr(hvalue(e), g_dp_key);
+            if (ttisnumber(dp)) {
+                lua_Number d = nvalue(dp) + 1;
+                int k = (int)d;
+                if (k == d && k >= 1 && k <= 16) {
+                    Table *t = hvalue(luaH_getint(lists, k));
+                    luaH_setint(L, t, luaH_getn(t) + 1, (TValue *)e);
+                    luaC_barrierback(L, obj2gco(t), e);
+                    continue;
+                }
+            }
+        }
+        /* API path (the Lua's error) */
+        lua_rawgeti(L, 1, i);
+        lua_getfield(L, 3, "dp");
+        if (!lua_isnumber(L, 4)) return luaL_error(L, "attempt to perform arithmetic on field 'dp' (a %s value)", luaL_typename(L, 4));
+        return luaL_error(L, "bad argument #1 to 'add' (table expected, got nil)");
+    }
+    return 1;
+}
+
 static int l_psp_zmove(lua_State *L)
 {
     argtype(L, 1, LUA_TTABLE, "psp_zmove");
@@ -725,7 +896,7 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
                                    {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};

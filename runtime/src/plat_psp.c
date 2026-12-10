@@ -628,7 +628,8 @@ static void nub(unsigned char v, float *neg, float *pos)
     *pos = f > 0 ? a : 0;
 }
 
-/* Select alone (tap) = info (back + touchpad, one frame on release); Select held + L/R = page left/right */
+/* Select alone (tap) = info (back + touchpad, one frame on release); Select held + L/R = L1/R1 (wands/souls,
+   pages), Select held + Square = L3 (danger display) */
 static int g_sel_used, g_sel_prev;
 void plat_poll(void)
 {
@@ -660,6 +661,13 @@ void plat_poll(void)
     if (sel && lt && !prev_lt) { lat_l = 1; g_sel_used = 1; }   /* only a fresh press: a held trigger stays a trigger */
     if (sel && rt && !prev_rt) { lat_r = 1; g_sel_used = 1; }
     prev_lt = lt; prev_rt = rt;
+    /* Select+Square = L3 (the danger display toggle), the same way */
+    static int lat_sq, prev_sq;
+    int sq = p->btn[PB_X];
+    if (!sq) lat_sq = 0;
+    if (sel && sq && !prev_sq) { lat_sq = 1; g_sel_used = 1; }
+    prev_sq = sq;
+    if (lat_sq) { p->btn[PB_X] = 0; p->btn[PB_LSTICKB] = 1; }
     if (lat_l) p->btn[PB_LSHOULDER] = 1; else p->axis[PA_LTRIG] = lt ? 1.0f : 0.0f;
     if (lat_r) p->btn[PB_RSHOULDER] = 1; else p->axis[PA_RTRIG] = rt ? 1.0f : 0.0f;
     if (!sel) {
@@ -671,7 +679,7 @@ void plat_poll(void)
     nub(c.Ly, &p->axis[PA_RUP], &p->axis[PA_RDOWN]);
     static const struct { const char *n; int b; } bm[] = {
         {"a", PB_A}, {"b", PB_B}, {"x", PB_X}, {"y", PB_Y}, {"start", PB_START}, {"back", PB_BACK},
-        {"touchpad", PB_TOUCHPAD}, {"lshoulder", PB_LSHOULDER}, {"rshoulder", PB_RSHOULDER}, {"up", PB_DUP},
+        {"touchpad", PB_TOUCHPAD}, {"lshoulder", PB_LSHOULDER}, {"rshoulder", PB_RSHOULDER}, {"lstickb", PB_LSTICKB}, {"up", PB_DUP},
         {"down", PB_DDOWN}, {"left", PB_DLEFT}, {"right", PB_DRIGHT}, {NULL, 0}};
     static const struct { const char *n; int a; } am[] = {
         {"rx-", PA_RLEFT}, {"rx+", PA_RRIGHT}, {"ry-", PA_RUP}, {"ry+", PA_RDOWN}, {"ltrig", PA_LTRIG}, {"rtrig", PA_RTRIG}, {NULL, 0}};

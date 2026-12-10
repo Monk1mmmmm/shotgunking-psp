@@ -82,18 +82,30 @@ local function update_pan()
 end
 -- "info" is Select on the PSP; the PS4 glyph set shows a (dithered) touchpad for it: print SELECT instead
 local _draw_button = draw_button
--- L1 / R1 are Select+L / Select+R on the PSP: the prompt says so ("SEL+L" / "SEL+R")
-local SEL_PROMPT = { leftPage = "SEL+L", rightPage = "SEL+R" }
+-- PSP buttons the PS4 glyph set gets wrong, drawn as small labels: L1 / R1 are Select+L / Select+R, the
+-- triggers are plain L / R (the glyphs say L2 / R2), L3 (danger display) is Select+Square, Options is Start
+local SEL_PROMPT = { leftPage = "SEL+L", rightPage = "SEL+R", shoot = "R", unsafe = "L", lstickb = "SEL+", pause = "START" }
+local function label(sp, x, y, on)
+  local sav = font()
+  font("pico")
+  local w = txtwidth(sp)
+  rectfill(x, y, x + w + 1, y + 6, 1)
+  lprint(sp, x + 1, y + 1, on and 5 or 4)
+  font(sav)
+  return w + 2
+end
+local _draw_stick = draw_stick
+-- the left stick is the D-pad on the PSP (the nub is the right stick)
+function draw_stick(stick, x, y, ...)
+  if stick == "leftStick" then return label("D-PAD", x, y + 2) end
+  return _draw_stick(stick, x, y, ...)
+end
 function draw_button(but, x, y, ...)
   local sp = SEL_PROMPT[but]
   if sp then
-    local sav = font()
-    font("pico")
-    local w = txtwidth(sp)
-    rectfill(x, y, x + w + 1, y + 6, 1)
-    lprint(sp, x + 1, y + 1, btn(but) and 5 or 4)
-    font(sav)
-    return w + 2
+    local w = label(sp, x, y, btn(but))
+    if but == "lstickb" then w = w + _draw_button("special", x + w, y, ...) end
+    return w
   end
   if but ~= "info" then return _draw_button(but, x, y, ...) end
   local sav = font()
@@ -320,8 +332,12 @@ end
 
 -- prerendered checkerboard (psp_src.lua): on only once its entity drew this frame
 local _draw_game = draw_game
+psp_sqg = true   -- square fast path off until draw_game has set the per-frame checks
 function draw_game(...)
   psp_bc_on = false
+  psp_sqg = DEV or SHOW_DIST or SHOW_PDIST or SHOW_DANGER
+  psp_sqhl = not MOUSE and playing and ctrl_mode == "move"
+  psp_sqdz = info or show_danger_zone or (mode and mode.always_show_danger) or VISION
   return _draw_game(...)
 end
 

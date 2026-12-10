@@ -71,7 +71,8 @@ static UBits barg(lua_State *L, int idx)
   else
     b = (UBits)(SBits)bn.n;
 #elif defined(LUA_NUMBER_FLOAT)
-#error "A 'float' lua_Number type is incompatible with this library"
+  /* Sugar (PSP float build): exact for |n| < 2^24, which covers the game's uses (save bit fields) */
+  b = (UBits)(SBits)(long long)bn.n;
 #else
 #error "Unknown number type, check LUA_NUMBER_* in luaconf.h"
 #endif
@@ -156,9 +157,15 @@ static const struct luaL_Reg bit_funcs[] = {
 LUALIB_API int luaopen_bit(lua_State *L)
 {
   UBits b;
+#if defined(LUA_NUMBER_FLOAT)
+  lua_pushnumber(L, (lua_Number)14372176L);   /* within a float's exact range */
+  b = barg(L, -1);
+  if (b != (UBits)14372176L || BAD_SAR) {
+#else
   lua_pushnumber(L, (lua_Number)1437217655L);
   b = barg(L, -1);
-  if (b != (UBits)1437217655L || BAD_SAR) {  /* Perform a simple self-test. */
+  if (b != (UBits)1437217655L || BAD_SAR) {
+#endif  /* Perform a simple self-test. */
     const char *msg = "compiled with incompatible luaconf.h";
 #ifdef LUA_NUMBER_DOUBLE
 #ifdef _WIN32

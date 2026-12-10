@@ -30,12 +30,12 @@ return {
     new = '\t\tif not (PSP and not DEV) then newwin("Shotgun King", MCW, MCH, MSC, wmode, "scale", shader) end\n' },
   -- board squares (64 draws per frame, ~4 ms): a plain square (no glyph, hole, highlight, danger mark or
   -- sinking animation) is just its tile; draw that and skip the rest of the checks. dre() resets the palette after.
+  -- The checks on globals are made once per drawn frame (psp.lua draw_game: psp_sqg / psp_sqhl / psp_sqdz).
   { file = "code.lua",
     old = '\t\tsq.dr=function(sq,x,y)\n\n\t\t\tlocal icl=3-sq.cl\n',
     new = '\t\tsq.dr=function(sq,x,y)\n'
-       .. '\t\t\tif not (sq.c_deep or sq.penta or sq.waypoint or sq.flagstone or sq.hole or sq.c_was_hole or sq.show or sq.c_show '
-       .. 'or sq.selectable or (sq.highlight and not MOUSE and playing and ctrl_mode=="move") '
-       .. 'or (sq.danger[1] and (info or show_danger_zone or mode.always_show_danger or VISION)) or DEV or SHOW_DIST or SHOW_PDIST or SHOW_DANGER) then '
+       .. '\t\t\tif not (psp_sqg or sq.c_deep or sq.penta or sq.waypoint or sq.flagstone or sq.hole or sq.c_was_hole or sq.show or sq.c_show '
+       .. 'or sq.selectable or (psp_sqhl and sq.highlight) or (psp_sqdz and sq.danger[1])) then '
        .. 'if not psp_bc_on then spr(sq.moat and 28+sq.cl or 30+sq.cl,x,y,1,1+3/16) end return end\n'
        .. '\n\t\t\tlocal icl=3-sq.cl\n' },
   -- draw_game y-sort: 15 del()+add() on the ~200-entity list each drawn frame (~1.4 ms) -> one native pass
@@ -216,4 +216,57 @@ return {
        .. '\tif psp_uppercase_n>=512 then psp_uppercase_c,psp_uppercase_n={},0 end\n'
        .. '\tpsp_uppercase_c[s]={r,i} psp_uppercase_n=psp_uppercase_n+1\n'
        .. '\treturn r\nend\nfunction psp_uppercase0(s)\n\tlocal str=""\n\ti=1\n' },
+  -- tutorial (240x136 on the PSP): side panels, objectives, hint boxes and dialogue were laid out for 320x180 and
+  -- ran under the board or off the screen. Narrower text columns, boxes next to the PSP HUD, dialogue on screen.
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\t\tlocal width=65\n\t\tif e.ctrl_info then width=70 end\n',
+    new = '\t\tlocal width=65\n\t\tif e.ctrl_info then width=70 end\n\t\tif PSP then width=50 end\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'pprint(get_lang("objective_tuto_"..e.obj), x, y+6, 85, 3, 0)',
+    new = 'pprint(get_lang("objective_tuto_"..e.obj), x, y+6, PSP and 48 or 85, 3, 0)' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'function ev_tuto_box(x,y,w,str_key)\n\tlocal box=mke()\n',
+    new = 'function ev_tuto_box(x,y,w,str_key)\n\tif PSP then x,y,w=58,({tuto_barrels=40,tuto_ammo=52,tuto_folly_shields=24})[str_key] or y,min(w,150) end\n\tlocal box=mke()\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\tdia.x,dia.y=64,124\n',
+    new = '\tif PSP then dia.x,dia.y=24,86 else dia.x,dia.y=64,124 end\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'draw_button("validate", 244-45, 160)',
+    new = 'if PSP then draw_button("validate", x+135, y+36) else draw_button("validate", 244-45, 160) end' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'draw_button("validate", 244, 160)',
+    new = 'if PSP then draw_button("validate", x+180, y+36) else draw_button("validate", 244, 160) end' },
+  -- the danger-display toggle (L3, Select+Square on the PSP) had its tutorial line commented out: show it
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\t\t--\t{space=4},\n\t\t--\t{text="ctrl_tuto_5_3"}, {but="lstickb"}\n',
+    new = '\t\t\t{space=4},\n\t\t\t{text="ctrl_tuto_5_3"}, {but="lstickb"}\n' },
+  -- ... from floor 3 the shotgun HUD fills the left side: the piece panel then shares the right column with the
+  -- controls panel, the two taking turns every 4 seconds (the controls one while info is open)
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\tmv(chess_panel,-100,0,30)\n',
+    new = '\tmv(chess_panel,chess_panel.psp_right and 100 or -100,0,30)\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\tif not mode.no_shotgun then chess_panel.x = chess_panel.x-12 end\n\tmv(chess_panel,100,0,30)\n',
+    new = '\tif not mode.no_shotgun then chess_panel.x = chess_panel.x-12 end\n'
+       .. '\tchess_panel.psp_right=PSP and not mode.no_shotgun\n'
+       .. '\tif chess_panel.psp_right then chess_panel.x=(3*MCW+8*SQ)/4+100 mv(chess_panel,-100,0,30) else mv(chess_panel,100,0,30) end\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'function dr_tuto_panel(e,x,y)\n',
+    new = 'function dr_tuto_panel(e,x,y)\n'
+       .. '\tif chess_panel and chess_panel.psp_right and (e==chess_panel)==(info or flr(time()/4)%2==1) then return end\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\t\t\tif content.space then\n\t\t\t\tpY=pY+content.space\n',
+    new = '\t\t\tif content.space then\n\t\t\t\tpY=pY+(PSP and min(content.space,4) or content.space)\n' },
+  -- PC is true on the PSP (it runs the PC build), which turned off the console-only danger display toggle (L3)
+  -- and its tutorial line: on the PSP it is Select+Square
+  { file = "code.lua", layout = true,
+    old = 'if btnp("lstickb") and not PC then',
+    new = 'if btnp("lstickb") and (not PC or PSP) then' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'if PC then \n\tpan_contents[5].ctrl={',
+    new = 'if PC and not PSP then \n\tpan_contents[5].ctrl={' },
+  -- draw_game depth lists: one native pass into 16 kept lists instead of 16 new tables and ~200 add() calls
+  { file = "code.lua",
+    old = '\tlocal a={}\n\tfor i=0,15 do add(a,{}) end\n\tfor e in all(ents) do \n\t\tadd(a[e.dp+1],e) \n\tend\t\n',
+    new = '\tlocal a=psp_buckets(ents)\n' },
 }

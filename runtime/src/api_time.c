@@ -16,8 +16,14 @@ uint32_t time_limit_ms(void) { return limit_ms; }
    back by the following quick ones (e.g. update-only frames under frameskip) instead of every frame taking at
    least limit_ms: with a relative sleep the skipping loop in main.c never caught up and always drew 1 frame in 3. */
 static uint32_t next_ms;
+/* --virtclock (PSP speed tests): game time advances one frame (limit_ms) per frame and nothing sleeps, so a run
+   plays the same frames whatever the speed and builds can be compared frame for frame (with --frameskip 0) */
+int g_virtclock;
+static uint32_t vclock;
+uint32_t time_game_ms(void) { return g_virtclock ? vclock : plat_ticks(); }
 void time_turnover(void)
 {
+    if (g_virtclock) { vclock += limit_ms ? limit_ms : 16; ring_i = (ring_i + 1) & 63; ring_raw[ring_i] = ring_frame[ring_i] = limit_ms; g_dt = limit_ms / 1000.0; last_ms = vclock; next_ms = plat_ticks(); return; }
     uint32_t now = plat_ticks(), raw = now - last_ms, frame;
     ring_i = (ring_i + 1) & 63;
     ring_raw[ring_i] = raw;
@@ -37,7 +43,7 @@ void time_turnover(void)
 
 uint32_t time_next_ms(void) { return next_ms; }
 void time_resync(uint32_t ms) { next_ms = ms; }
-static int l_t(lua_State *L) { lua_pushnumber(L, (plat_ticks() - start_ms) / 1000.0); return 1; }
+static int l_t(lua_State *L) { lua_pushnumber(L, g_virtclock ? vclock / 1000.0 : (plat_ticks() - start_ms) / 1000.0); return 1; }
 static int l_dt(lua_State *L) { lua_pushnumber(L, g_dt); return 1; }
 static int l_fst(lua_State *L) { lua_pushnumber(L, last_ms / 1000.0); return 1; }
 static int l_fps(lua_State *L)

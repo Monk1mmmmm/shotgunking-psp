@@ -321,6 +321,21 @@ static int bc_cache_load(lua_State *L, const char *name, const char *src, size_t
         remove(path);
     }
     int r = luaL_loadbuffer(L, src, n, chunk);
+    /* a new build or source: drop this file's older caches (each update left ~1 MB behind on the memory stick) */
+    DIR *d = opendir(g_bc_dir);
+    if (d) {
+        struct dirent *e;
+        size_t fl = strlen(fn);
+        char old[600];
+        while ((e = readdir(d))) {
+            const char *nm = e->d_name;
+            if (!strncmp(nm, fn, fl) && nm[fl] == '.' && strlen(nm) == fl + 14 && !strcmp(nm + fl + 9, ".luac")) {
+                snprintf(old, sizeof old, "%s/%s", g_bc_dir, nm);
+                remove(old);
+            }
+        }
+        closedir(d);
+    }
     if (r == LUA_OK && (f = fopen(path, "wb"))) {
         int bad = lua_dump(L, bc_writer, f);
         if (fclose(f) || bad) remove(path);
@@ -484,10 +499,11 @@ void host_prof_report(void)
 }
 /* per-frame spikes (with --luaprof): frames whose Lua sample count is over SUGAR_SPIKE print their top functions */
 static unsigned g_fr_self[PROF_MAX], g_fr_incl[PROF_MAX], g_fr_samples;
+int g_spike_thr = -1;   /* --spike N (PSP args.txt) or SUGAR_SPIKE */
 void host_prof_frame(int f)
 {
-    static int thr = -1;
-    if (thr < 0) { const char *e = getenv("SUGAR_SPIKE"); thr = e ? atoi(e) : 0; }
+    int thr = g_spike_thr;
+    if (thr < 0) { const char *e = getenv("SUGAR_SPIKE"); thr = g_spike_thr = e ? atoi(e) : 0; }
     if (!g_prof_on || !thr) return;
     unsigned n = g_prof_samples - g_fr_samples;
     if (n >= (unsigned)thr) {
@@ -563,6 +579,18 @@ int host_init(int argc, char **argv)
     if (run_prelude_dir(L, prelude, nargs_start, argc, argv)) return -1;
     /* PSP: native versions of the prelude's list helpers (same semantics, no VM work per element) */
     if (srcpatch && !nofast && luaL_dostring(L, "all=psp_all foreach=psp_foreach add=psp_add del=psp_del")) {
+        fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
+        lua_pop(L, 1);
+    }
+
+    /* the prelude's RNG in C (api_port.c): same sequence; required with float Lua numbers, whose 24-bit mantissa
+       cannot hold its 32-bit state */
+#if defined(LUA_NUMBER_FLOAT)
+    int native_rng = 1;
+#else
+    int native_rng = srcpatch && !nofast;
+#endif
+    if (native_rng && luaL_dostring(L, "srand=psp_srand rnd=psp_rnd irnd=psp_irnd init_rng=psp_init_rng")) {
         fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
         lua_pop(L, 1);
     }
