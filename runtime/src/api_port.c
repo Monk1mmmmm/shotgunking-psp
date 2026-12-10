@@ -14,6 +14,9 @@
 #include "lobject.h"
 #include "ltable.h"
 #include "lgc.h"
+#include "ltm.h"
+#include "lvm.h"
+#include "lapi.h"
 #include <string.h>
 #include <math.h>
 
@@ -550,6 +553,397 @@ static int l_quit(lua_State *L)
     return 0;
 }
 
+/* ---- psp_get_range(p, pm): the game's get_range (squares a piece can move to or attack), natively ----
+   The enemy turn calls it thousands of times (score_grid tries every move of every piece), and each Lua call makes
+   four closures and walks lines through dsq(). Same steps in the same order, same side effects (sq.hop_trg,
+   sq.mark[p]), same result order. Returns nil before touching anything when the call is outside what this covers
+   (big pieces, unusual behaviours), and the Lua runs instead. Reads go straight to the tables. */
+enum { GR_SQ, GR_MOAT, GR_PEACE, GR_FEAR, GR_FRIEND, GR_STUN, GR_BAD, GR_JAIL, GR_MINR, GR_MOTHER, GR_CAGE,
+       GR_POISONED, GR_ASSAULT, GR_STILL, GR_BIG, GR_HOP, GR_AIRY, GR_HOPPED, GR_FLYING, GR_IGNMOAT, GR_P,
+       GR_MARK, GR_FATAL, GR_PX, GR_PY, GR_BEHAV, GR_TYPE, GR_ID, GR_BACKSTAB, GR_SWEATY, GR_ATK,
+       GR_MOVE, GR_SCAN, GR_SOUL, GR_LINE, GR_JUMP, GR_TELE, GR_DEEP, GR_SPRINT, GR_N };
+static const char *const GR_NAMES[GR_N] = {"sq", "moat", "peace", "fear", "friend", "stun", "bad", "jail", "minr",
+    "mother_range", "cage", "poisoned", "assault", "still", "big", "hop", "airy", "hopped_on", "flying",
+    "ignore_moat", "p", "mark", "fatality", "px", "py", "behavior", "type", "id", "backstab", "sweaty",
+    "atk", "move", "scan", "soul", "line", "jump", "teleport", "deepwater", "sprint"};
+static TString *gr_k[GR_N];
+static int gr_ref = LUA_NOREF;
+static const int GR_DX[8] = {1, 0, -1, 0, 1, -1, -1, 1}, GR_DY[8] = {0, 1, 0, -1, 1, 1, -1, -1};
+
+static const TValue *gf(const TValue *t, int k) { return ttistable(t) ? luaH_getstr(hvalue(t), gr_k[k]) : luaO_nilobject; }
+#define GT(t, k) (!l_isfalse(gf((t), (k))))
+
+typedef struct {
+    lua_State *L;
+    TValue p, psq, hero, hop_trg;   /* copies: the tables stay anchored by the caller's stack */
+    Table *squares;
+    int xm, ym, pm_atk, pm_move, pm_scan, flying, hop, psq_moat, has_hop_trg, hop_done, nres;
+    int dirs[16];
+} GR;
+
+static const TValue *gr_gsq(GR *g, int x, int y)
+{
+    if (x >= 0 && x < g->xm && y >= 0 && y < g->ym) return luaH_getint(g->squares, 1 + x * g->ym + y);
+    return luaO_nilobject;
+}
+static int gr_free(const TValue *sq) { return l_isfalse(gf(sq, GR_P)); }   /* get_range's is_free, p not big */
+static int gr_pass(GR *g, const TValue *sq, const TValue *bh)
+{
+    if (ttisnil(sq)) return 0;
+    const TValue *sp = gf(sq, GR_P);
+    if (!l_isfalse(sp) && g->hop && !g->hop_done && !GT(sp, GR_AIRY) && g->pm_move && !GT(sp, GR_HOPPED)) {
+        setobj(g->L, &g->hop_trg, sp); g->has_hop_trg = 1; g->hop_done = 1;
+        return 1;
+    }
+    if (g->flying) return 1;
+    if (!g->psq_moat && GT(sq, GR_MOAT) && !GT(bh, GR_IGNMOAT)) return 0;
+    if (!l_isfalse(sp) && luaV_rawequalobj(sp, &g->hero) && g->pm_scan) return 1;
+    if (!l_isfalse(sp) && GT(sp, GR_JAIL)) return 1;
+    return l_isfalse(sp) || GT(sp, GR_AIRY);
+}
+static void gr_add(GR *g, const TValue *sq, const TValue *bh)
+{
+    lua_State *L = g->L;
+    if (ttisnil(sq)) return;
+    if (g->has_hop_trg) {                               /* hop_trg is a piece, never 1 */
+        setobj2s(L, L->top, sq); api_incr_top(L);
+        setobj2s(L, L->top, &g->hop_trg); api_incr_top(L);
+        lua_setfield(L, -2, "hop_trg");
+        lua_pop(L, 1);
+    }
+    g->has_hop_trg = 0;
+    if (gr_free(sq) || g->pm_atk) {
+        const TValue *mark = gf(sq, GR_MARK);
+        Table *mt = ttistable(mark) ? hvalue(mark) : NULL;
+        if (mt && (!mt->metatable || !fasttm(L, mt->metatable, TM_NEWINDEX))) {
+            const TValue *fat = gf(bh, GR_FATAL);       /* sq.mark[p] = bh.fatality, as luaV_settable does */
+            TValue *slot = (TValue *)luaH_get(mt, &g->p);
+            if (slot == luaO_nilobject) slot = luaH_newkey(L, mt, &g->p);
+            setobj2t(L, slot, fat);
+            invalidateTMcache(mt);
+            luaC_barrierback(L, obj2gco(mt), fat);
+        } else {
+            setobj2s(L, L->top, mark); api_incr_top(L);
+            setobj2s(L, L->top, &g->p); api_incr_top(L);
+            setobj2s(L, L->top, gf(bh, GR_FATAL)); api_incr_top(L);
+            lua_settable(L, -3);
+            lua_pop(L, 1);
+        }
+        setobj2s(L, L->top, sq); api_incr_top(L);
+        lua_rawseti(L, 3, ++g->nres);                   /* add(result, sq); the result is stack slot 3 */
+    }
+}
+static void gr_line(GR *g, int ndirs, lua_Number max, lua_Number minr, const TValue *bh)
+{
+    for (int i = 0; i < ndirs; i++) {
+        int di = g->dirs[i];
+        g->hop_done = 0; g->has_hop_trg = 0;
+        lua_Number k = 1;
+        const TValue *sq = &g->psq;
+        while (k <= max) {
+            if (!ttisnil(sq)) sq = gr_gsq(g, (int)nvalue(gf(sq, GR_PX)) + GR_DX[di], (int)nvalue(gf(sq, GR_PY)) + GR_DY[di]);
+            if (k >= minr) gr_add(g, sq, bh);
+            if (!gr_pass(g, sq, bh)) break;
+            if (g->has_hop_trg) k = max; else k = k + 1;
+        }
+    }
+}
+
+/* raw reads match the Lua's only without __index (the entity metatable psp_track sets has only __newindex) */
+static int gr_hasidx(lua_State *L, const TValue *o)
+{
+    Table *mt = ttistable(o) ? hvalue(o)->metatable : NULL;
+    return mt && fasttm(L, mt, TM_INDEX) != NULL;
+}
+static int gr_int(const TValue *o, int lo, int hi, int *out)
+{
+    if (!ttisnumber(o)) return 0;
+    lua_Number n = nvalue(o);
+    if (!(n >= lo && n <= hi)) return 0;
+    int i = (int)n;
+    if (i != n) return 0;
+    if (out) *out = i;
+    return 1;
+}
+/* the behaviour's directions (bh[1]..bh[2], or the list bh[1]) into g->dirs; 0 if malformed */
+static int gr_dirs(GR *g, Table *bh, int *nd)
+{
+    const TValue *a = luaH_getint(bh, 1);
+    int n = 0;
+    if (ttistable(a)) {
+        Table *t = hvalue(a);
+        for (int i = 1;; i++) {
+            const TValue *d = luaH_getint(t, i);
+            if (ttisnil(d)) break;
+            if (n >= 16 || !gr_int(d, 0, 7, &g->dirs[n])) return 0;
+            n++;
+        }
+    } else {
+        int lo, hi;
+        if (!gr_int(a, 0, 7, &lo) || !gr_int(luaH_getint(bh, 2), -1000, 7, &hi)) return 0;
+        for (int d = lo; d <= hi; d++) g->dirs[n++] = d;
+    }
+    *nd = n;
+    return 1;
+}
+/* every behaviour well formed (so the main loop cannot fail halfway) */
+static int gr_check(GR *g, const TValue *beh, int need_hero)
+{
+    if (!ttistable(beh)) return 0;
+    Table *bt = hvalue(beh);
+    for (int i = 1;; i++) {
+        const TValue *bh = luaH_getint(bt, i);
+        if (ttisnil(bh)) break;
+        if (!ttistable(bh) || gr_hasidx(g->L, bh)) return 0;
+        if (GT(bh, GR_BACKSTAB) && need_hero && !ttistable(&g->hero)) return 0;
+        const TValue *id = gf(bh, GR_ID);
+        if (!ttisstring(id)) continue;
+        TString *s = rawtsvalue(id);
+        if (s == gr_k[GR_LINE]) {
+            int nd;
+            if (!ttisnumber(luaH_getint(hvalue(bh), 3)) || !gr_dirs(g, hvalue(bh), &nd)) return 0;
+        } else if (s == gr_k[GR_JUMP]) {
+            int n = luaH_getn(hvalue(bh));
+            if (n & 1) return 0;
+            for (int k = 1; k <= n; k++) if (!gr_int(luaH_getint(hvalue(bh), k), -64, 64, NULL)) return 0;
+        }
+    }
+    return 1;
+}
+#define GR_NIL() do { lua_settop(L, 2); lua_pushnil(L); return 1; } while (0)
+static int l_psp_get_range(lua_State *L)
+{
+    lua_settop(L, 2);
+    if (!gr_k[0]) {
+        lua_createtable(L, GR_N, 0);
+        for (int k = 0; k < GR_N; k++) { lua_pushstring(L, GR_NAMES[k]); gr_k[k] = rawtsvalue(L->top - 1); lua_rawseti(L, -2, k + 1); }
+        gr_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    luaL_checkstack(L, 24, "psp_get_range");
+    /* stack: 1 p, 2 pm, 3 result, 4 hero, 5 stack, 6 squares, 7 PIECES, 8 xmax, 9 ymax */
+    lua_pushnil(L);
+    lua_getglobal(L, "hero"); lua_getglobal(L, "stack"); lua_getglobal(L, "squares"); lua_getglobal(L, "PIECES");
+    lua_getglobal(L, "xmax"); lua_getglobal(L, "ymax");
+#define SLOT(i) (L->ci->func + (i))
+    GR g;
+    memset(&g, 0, sizeof g);
+    g.L = L;
+    if (!ttistable(SLOT(1)) || gr_hasidx(L, SLOT(1)) || gr_hasidx(L, SLOT(4))) GR_NIL();
+    setobj(L, &g.p, SLOT(1));
+    setobj(L, &g.hero, SLOT(4));
+    if (GT(&g.p, GR_BIG)) GR_NIL();
+    const TValue *psq = gf(&g.p, GR_SQ);
+    if (!ttistable(psq) || !gr_int(gf(psq, GR_PX), -1000, 1000, NULL) || !gr_int(gf(psq, GR_PY), -1000, 1000, NULL)) GR_NIL();
+    setobj(L, &g.psq, psq);
+    if (!ttistable(SLOT(5)) || !ttistable(SLOT(6)) || !gr_int(SLOT(8), 1, 64, &g.xm) || !gr_int(SLOT(9), 1, 64, &g.ym)) GR_NIL();
+    g.squares = hvalue(SLOT(6));
+    if (gr_hasidx(L, SLOT(6)) || gr_hasidx(L, luaH_getint(g.squares, 1))) GR_NIL();
+    TValue stk; setobj(L, &stk, SLOT(5));
+    TValue keys[16];
+    int npm = 0, pm_soul = 0;
+    const TValue *pm_type = luaO_nilobject;
+    if (ttistable(SLOT(2))) {
+        const TValue *pm = SLOT(2);
+        g.pm_atk = GT(pm, GR_ATK); g.pm_move = GT(pm, GR_MOVE); g.pm_scan = GT(pm, GR_SCAN); pm_soul = GT(pm, GR_SOUL);
+        pm_type = gf(pm, GR_TYPE);
+        lua_pushnil(L);
+        while (lua_next(L, 2)) {                  /* pairs(pm) order; pm's keys stay anchored by pm */
+            lua_pop(L, 1);
+            if (npm >= 16) GR_NIL();
+            setobj(L, &keys[npm], L->top - 1);
+            npm++;
+        }
+    } else if (ttisnil(SLOT(2))) {
+        g.pm_move = 1;                            /* pm = {move=1} */
+        setsvalue(L, &keys[0], gr_k[GR_MOVE]);
+        npm = 1;
+    } else GR_NIL();
+    const TValue *beh = gf(&g.p, GR_BEHAV);
+    if (!ttisnil(pm_type) || l_isfalse(beh)) {
+        int ty = 5;
+        if (!ttisnil(pm_type)) { if (!gr_int(pm_type, -1, 1000, &ty)) GR_NIL(); }
+        else if (!ttisnil(gf(&g.p, GR_TYPE)) && !gr_int(gf(&g.p, GR_TYPE), -1, 1000, &ty)) GR_NIL();
+        if (!ttistable(SLOT(7))) GR_NIL();
+        const TValue *pc = luaH_getint(hvalue(SLOT(7)), ty + 1);
+        if (!ttistable(pc)) GR_NIL();
+        beh = gf(pc, GR_BEHAV);
+    }
+    if (!gr_check(&g, beh, !pm_soul)) GR_NIL();
+    TValue behv; setobj(L, &behv, beh);
+    lua_Number inc = 0, maxr = 8, minr = 1;
+    const TValue *mr = gf(&g.p, GR_MINR);
+    if (!l_isfalse(mr)) { if (!ttisnumber(mr)) GR_NIL(); minr = nvalue(mr); }
+    const TValue *mx = gf(&g.p, GR_MOTHER);
+    if (l_isfalse(mx)) mx = gf(&g.p, GR_CAGE);
+    if (!l_isfalse(mx)) { if (!ttisnumber(mx)) GR_NIL(); maxr = nvalue(mx); }
+    int is_hero = luaV_rawequalobj(&g.p, &g.hero);
+    const TValue *sp = gf(&stk, GR_SPRINT);
+    if (is_hero && !l_isfalse(sp) && !ttisnumber(sp)) GR_NIL();
+
+    /* ---- from here on, the Lua's steps ---- */
+    if (g.pm_atk) {
+        int deep = GT(&g.psq, GR_MOAT) && GT(&stk, GR_DEEP) && GT(&stk, GR_MOAT) && GT(&g.p, GR_BAD);
+        if (GT(&g.p, GR_PEACE) || GT(&g.p, GR_FEAR) || GT(&g.p, GR_FRIEND) || GT(&g.p, GR_STUN) || deep) {
+            lua_newtable(L); return 1;
+        }
+    }
+    if (GT(&g.p, GR_JAIL)) { lua_newtable(L); return 1; }
+    lua_newtable(L); lua_replace(L, 3);
+    if (GT(&g.p, GR_POISONED)) maxr = 1;
+    if (is_hero && !l_isfalse(sp)) inc += nvalue(sp);
+    if (GT(&g.p, GR_ASSAULT) && GT(&g.p, GR_STILL) && g.pm_move) inc = 1;
+    g.flying = GT(&g.p, GR_FLYING);
+    g.hop = GT(&g.p, GR_HOP);
+    g.psq_moat = GT(&g.psq, GR_MOAT);
+    Table *bt = hvalue(&behv);
+    for (int i = 1;; i++) {
+        const TValue *bh = luaH_getint(bt, i);
+        if (ttisnil(bh)) break;
+        for (int t = 0; t < npm; t++) {
+            if (l_isfalse(luaH_get(hvalue(bh), &keys[t]))) continue;
+            if (GT(bh, GR_BACKSTAB) && !GT(&g.hero, GR_SWEATY) && !pm_soul) continue;
+            const TValue *id = gf(bh, GR_ID);
+            if (!ttisstring(id)) continue;
+            TString *s = rawtsvalue(id);
+            if (s == gr_k[GR_LINE]) {
+                lua_Number r = nvalue(luaH_getint(hvalue(bh), 3)) + inc;
+                if (maxr < r) r = maxr;               /* min(bh[3]+inc_range, max_range) */
+                int nd;
+                gr_dirs(&g, hvalue(bh), &nd);
+                gr_line(&g, nd, r, minr, bh);
+            } else if (s == gr_k[GR_JUMP]) {
+                int n = luaH_getn(hvalue(bh));
+                int px = (int)nvalue(gf(&g.psq, GR_PX)), py = (int)nvalue(gf(&g.psq, GR_PY));
+                for (int k = 1; k <= n; k += 2)
+                    gr_add(&g, gr_gsq(&g, px + (int)nvalue(luaH_getint(hvalue(bh), k)), py + (int)nvalue(luaH_getint(hvalue(bh), k + 1))), bh);
+            } else if (s == gr_k[GR_TELE]) {
+                for (int k = 1;; k++) {
+                    const TValue *sq = luaH_getint(g.squares, k);
+                    if (ttisnil(sq)) break;
+                    if (gr_free(sq)) gr_add(&g, sq, bh);
+                }
+            }
+        }
+    }
+#undef SLOT
+    lua_settop(L, 3);
+    return 1;
+}
+
+
+/* ---- score_grid's passes over all squares (the AI scores every candidate move with it) ----
+   psp_sg_begin(squares): sq.op=sq.p, sq.dan=0 for every square (the Lua does the two in separate passes, around
+   placing grid.pos, which touches only sq.p). psp_sg_end(grid, squares, scan, trg, ai_lvl, score): the danger scan
+   (adding to score in the same order), grid.dangers, and sq.p=sq.op; returns the new score. Writes go through
+   luaV_settable, so metamethods behave as in the Lua. */
+enum { SG_OP, SG_P, SG_DAN, SG_DDIST, SG_BAD, SG_DANGERS, SG_N };
+static const char *const SG_NAMES[SG_N] = {"op", "p", "dan", "ddist", "bad", "dangers"};
+static TString *sg_k[SG_N];
+static int sg_ref = LUA_NOREF;
+static void sg_init(lua_State *L)
+{
+    if (sg_k[0]) return;
+    lua_createtable(L, SG_N, 0);
+    for (int k = 0; k < SG_N; k++) { lua_pushstring(L, SG_NAMES[k]); sg_k[k] = rawtsvalue(L->top - 1); lua_rawseti(L, -2, k + 1); }
+    sg_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+}
+static const TValue *sg_get(lua_State *L, const TValue *t, int k)    /* t.k with __index, like the Lua */
+{
+    if (ttistable(t)) {
+        const TValue *v = luaH_getstr(hvalue(t), sg_k[k]);
+        if (!ttisnil(v) || !hvalue(t)->metatable || !fasttm(L, hvalue(t)->metatable, TM_INDEX)) return v;
+    }
+    TValue key;
+    setsvalue(L, &key, sg_k[k]);
+    luaV_gettable(L, t, &key, L->top);
+    api_incr_top(L);
+    return L->top - 1;      /* caller pops (sg_pop) */
+}
+#define SG_GET(var, t, k) do { StkId sg_top = L->top; var = sg_get(L, (t), (k)); setobj(L, &sg_tmp, var); L->top = sg_top; var = &sg_tmp; } while (0)
+static void sg_set(lua_State *L, const TValue *t, int k, const TValue *v)
+{
+    TValue key, val;
+    setsvalue(L, &key, sg_k[k]);
+    setobj(L, &val, v);
+    luaV_settable(L, t, &key, &val);
+}
+static int l_psp_sg_begin(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    sg_init(L);
+    luaL_checkstack(L, 8, "psp_sg_begin");
+    Table *sqs = hvalue(L->ci->func + 1);
+    TValue zero, sg_tmp;
+    setnvalue(&zero, 0);
+    for (int i = 1;; i++) {
+        const TValue *sq = luaH_getint(sqs, i), *p;
+        if (ttisnil(sq)) break;
+        SG_GET(p, sq, SG_P);
+        sg_set(L, sq, SG_OP, p);
+        sg_set(L, sq, SG_DAN, &zero);
+    }
+    return 0;
+}
+static int l_psp_sg_end(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_settop(L, 6);
+    sg_init(L);
+    luaL_checkstack(L, 8, "psp_sg_end");
+    int scan = lua_toboolean(L, 3);
+    lua_Number ai = luaL_checknumber(L, 5);
+    lua_Number score = luaL_checknumber(L, 6);
+    Table *sqs = hvalue(L->ci->func + 2);
+    TValue sg_tmp, trg;
+    setobj(L, &trg, L->ci->func + 4);
+    if (scan) {
+        for (int i = 1;; i++) {
+            const TValue *sq = luaH_getint(sqs, i), *v, *p;
+            if (ttisnil(sq)) break;
+            SG_GET(v, sq, SG_DAN);
+            if (!ttisnumber(v)) return luaL_error(L, "attempt to compare number with %s", objtypename(v));
+            lua_Number dan = nvalue(v);
+            if (!(dan > 0)) continue;
+            SG_GET(p, sq, SG_P);
+            TValue pv; setobj(L, &pv, p);
+            if (equalobj(L, &pv, &trg)) score = score + (dan > 1 ? 5 : 3);
+            else {
+                int pbad = 0;
+                if (!l_isfalse(&pv)) { const TValue *b; SG_GET(b, &pv, SG_BAD); pbad = !l_isfalse(b); }
+                if (!l_isfalse(&pv) && !pbad) score = score + 2;
+                else {
+                    SG_GET(v, sq, SG_DDIST);
+                    if (!ttisnumber(v)) return luaL_error(L, "attempt to compare %s with number", objtypename(v));
+                    if (nvalue(v) <= 1 && ai >= 1) score = score + 1;
+                    else if (ai >= 2) score = score + (lua_Number)1 / (lua_Number)20;
+                }
+            }
+        }
+    }
+    /* grid.dangers = {} ; dangers[sq] = sq.dan */
+    lua_newtable(L);                                   /* slot 7 */
+    TValue dt; setobj(L, &dt, L->top - 1);
+    sg_set(L, L->ci->func + 1, SG_DANGERS, &dt);
+    for (int i = 1;; i++) {
+        const TValue *sq = luaH_getint(sqs, i), *v;
+        if (ttisnil(sq)) break;
+        SG_GET(v, sq, SG_DAN);
+        setobj2s(L, L->top, sq); api_incr_top(L);
+        setobj2s(L, L->top, v); api_incr_top(L);
+        lua_rawset(L, 7);
+    }
+    for (int i = 1;; i++) {
+        const TValue *sq = luaH_getint(sqs, i), *v;
+        if (ttisnil(sq)) break;
+        SG_GET(v, sq, SG_OP);
+        sg_set(L, sq, SG_P, v);
+    }
+    lua_pushnumber(L, score);
+    return 1;
+}
+
+
 /* draw_game's depth lists: local a={} for i=0,15 do add(a,{}) end for e in all(ents) do add(a[e.dp+1],e) end
    (~200 entities per drawn frame). The 16 lists were made anew each frame and grew by reallocation, and each
    step was two C calls. psp_buckets(ents) refills the same 16 lists (kept between frames, emptied first: only
@@ -896,7 +1290,7 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
                                    {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};

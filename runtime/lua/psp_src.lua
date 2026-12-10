@@ -265,6 +265,21 @@ return {
   { file = "code/modes/tutorial.lua", layout = true,
     old = 'if PC then \n\tpan_contents[5].ctrl={',
     new = 'if PC and not PSP then \n\tpan_contents[5].ctrl={' },
+  -- enemy turn: score_grid tries every move of every piece through get_range (four closures and a dsq walk per
+  -- call); psp_get_range (api_port.c) does the same steps natively and returns nil for what it does not cover
+  { file = "code.lua",
+    old = 'function get_range(p,pm)\t--tag,soul_type,planning\n',
+    new = 'function get_range(p,pm)\t--tag,soul_type,planning\n\tlocal psp_r=psp_get_range(p,pm) if psp_r then return psp_r end\n' },
+  -- score_grid (run for every candidate move): its passes over all squares, natively (api_port.c psp_sg_*)
+  { file = "code/grid.lua",
+    old = '\tfor sq in all(squares) do sq.op=sq.p end\n\tfor p,sq in pairs(grid.pos) do sq.p=p end\n\t\n\t-- DANGER\n\tfor sq in all(squares) do sq.dan=0 end\n',
+    new = '\tpsp_sg_begin(squares)\n\tfor p,sq in pairs(grid.pos) do sq.p=p end\n' },
+  { file = "code/grid.lua",
+    old = '\t-- SCAN ALL SQUARES ( DANGER )\n\tif not hero.cloaked or hero.holoking then\n\t\tlocal ai_lvl=stack.ai_lvl or 0\n',
+    new = '\tgrid.score=psp_sg_end(grid,squares,not hero.cloaked or hero.holoking,hero.holoking or hero,stack.ai_lvl or 0,grid.score)\n\tif false then\n\t\tlocal ai_lvl=stack.ai_lvl or 0\n' },
+  { file = "code/grid.lua",
+    old = '\t-- LOG DANGERS\n\tgrid.dangers={}\n\tfor sq in all(squares) do\n\t\tgrid.dangers[sq]=sq.dan\n\tend\n\t\n\t-- END\n\tfor sq in all(squares) do sq.p=sq.op end\n',
+    new = '' },
   -- draw_game depth lists: one native pass into 16 kept lists instead of 16 new tables and ~200 add() calls
   { file = "code.lua",
     old = '\tlocal a={}\n\tfor i=0,15 do add(a,{}) end\n\tfor e in all(ents) do \n\t\tadd(a[e.dp+1],e) \n\tend\t\n',
