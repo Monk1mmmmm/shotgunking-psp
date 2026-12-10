@@ -80,6 +80,18 @@ local function update_pan()
   if abs(pan_ty - pan_y) < .5 then pan_y = pan_ty end
   psp_pan(pan_x, pan_y)
 end
+-- "info" is Select on the PSP; the PS4 glyph set shows a (dithered) touchpad for it: print SELECT instead
+local _draw_button = draw_button
+function draw_button(but, x, y, ...)
+  if but ~= "info" then return _draw_button(but, x, y, ...) end
+  local sav = font()
+  font("pico")
+  rectfill(x, y, x + 24, y + 6, 1)
+  lprint("SELECT", x + 1, y + 1, 4)
+  font(sav)
+  return 8
+end
+
 -- per-frame inputs for the mk_but patch (psp_src.lua): cursor still and no click -> idle buttons skip frames
 psp_fc, psp_force_aim, psp_still = 0, false, false
 local lmx, lmy, lcm

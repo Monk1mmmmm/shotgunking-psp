@@ -80,6 +80,9 @@ return {
     old = '(MCW/2-10)+(MCW/2-w)/2', new = '(PSP and 60 or MCW/2-10)+(MCW/2-w)/2' },
   { file = "code/menu.lua", layout = true,
     old = '\tlocal x,y=MCW-35,MCH-20\n', new = '\tlocal x,y=PSP and 222 or MCW-35,PSP and 122 or MCH-20\n' },
+  -- the "info" prompt over the first card slot: on the PSP the cards start at the top (it covered slot 1)
+  { file = "code.lua", layout = true,
+    old = '\t\t\tdraw_button("info",x-2,y-2)\n', new = '\t\t\tif not PSP then draw_button("info",x-2,y-2) end\n' },
   -- codex at 2x on the 240x136 screen: 5 card columns, detail panel to their right
   { file = "code/codex.lua", layout = true,
     old = '\tlocal xmax=8\n', new = '\tlocal xmax=PSP and 5 or 8\n' },
