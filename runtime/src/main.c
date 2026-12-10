@@ -32,8 +32,9 @@ int main(int argc, char **argv)
     /* EBOOT dir mirrors the repo layout (tools/package_psp.py): extracted/{data,exe_lua,builtin_fonts},
        runtime/lua/psp.lua and lang/; saves go to SAVEDATA */
     /* optional args.txt next to the EBOOT: extra command-line options (testing: --apitime, --frameskip 0 ...) */
-    static char *psp_argv[32] = {"sugar", "--psp", "--perf", "--frameskip", "2", "--root", PSP_SAVE_DIR};
-    argc = 7;
+    static char *psp_argv[32] = {"sugar", "--psp", "--perf", "--frameskip", "2", "--root", PSP_SAVE_DIR,
+                                 "--bccache", PSP_SAVE_DIR "/luac"};
+    argc = 9;
     static char extra[512];
     FILE *af = fopen("args.txt", "r");
     if (af) {

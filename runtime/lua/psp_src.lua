@@ -17,6 +17,17 @@ return {
   { file = "../../punkcake/punkcake_intro.lua", layout = true,
     old = '  while t() < startt + 3.5 do\n',
     new = '  while t() < startt + 3.5 and not (PSP and t() > startt + .5 and (btn"c:a" or btn"c:b" or btn"c:start")) do\n' },
+  -- boot: the publisher logo plays first thing in _init (once the palette is up) instead of after ~1.5 s of
+  -- sound, picture, font, language and save loading; the loading animation then covers that load
+  { file = "code.lua", layout = true,
+    old = '\tpalette("assets/gfx/gfx.png")\n\tlogs={}\n',
+    new = '\tpalette("assets/gfx/gfx.png")\n\tlogs={}\n\tif PSP and not DEV then newwin("Shotgun King", MCW, MCH, MSC, "fullscreen", "scale") winspec("screen", MCW*2, MCH*2) punkcake_intro() winspec("screen", MCW, MCH) psp_loading() end\n' },
+  { file = "code.lua", layout = true,
+    old = '\t\twinspec("screen", MCW*2, MCH*2)\n\t\tpunkcake_intro()\n',
+    new = '\t\tif not PSP then winspec("screen", MCW*2, MCH*2) punkcake_intro() end\n' },
+  { file = "code.lua", layout = true,   -- the window already exists (made for the early logo)
+    old = '\t\tnewwin("Shotgun King", MCW, MCH, MSC, wmode, "scale", shader)\n',
+    new = '\t\tif not (PSP and not DEV) then newwin("Shotgun King", MCW, MCH, MSC, wmode, "scale", shader) end\n' },
   -- lang.lua: the "key:N:text" pattern on every language-file line (backtracking .+ is slow on the PSP)
   { file = "code/lang.lua",
     old = 'match(s, "(.+):(%d+):(.+)")',
@@ -83,6 +94,18 @@ return {
   -- the "info" prompt over the first card slot: on the PSP the cards start at the top (it covered slot 1)
   { file = "code.lua", layout = true,
     old = '\t\t\tdraw_button("info",x-2,y-2)\n', new = '\t\t\tif not PSP then draw_button("info",x-2,y-2) end\n' },
+  -- in-game buttons (card picks, level-up, shop...): D-pad snapping as in ftl-psp (psp.lua psp_snap): neighbours
+  -- beside the current button first, then the nearest in a cone. Sets dx,dy to 0 so the original pick is skipped.
+  { file = "code/gamepad.lua", layout = true,
+    old = '\tif sel and abs(dx)+abs(dy)>0 then\n\t\tlocal a={}\n',
+    new = '\tif PSP and sel and abs(dx)+abs(dy)>0 then\n'
+       .. '\t\tlocal sl=psp_snap(buts,sel,dx,dy)\n'
+       .. '\t\tif sl and sl~=sel then sel=sl pad_cursor.sel=sel if sel.b.pad_cursor then sfx("tic") end end\n'
+       .. '\t\tdx,dy=0,0\n\tend\n'
+       .. '\tif sel and abs(dx)+abs(dy)>0 then\n\t\tlocal a={}\n' },
+  -- title: Start/X opens the menu after half a second instead of only after the 4 s entrance animation
+  { file = "code/menu.lua", layout = true,
+    old = 'if intro and mcl and bg.t>240 then', new = 'if intro and mcl and bg.t>(PSP and 30 or 240) then' },
   -- codex at 2x on the 240x136 screen: 5 card columns, detail panel to their right
   { file = "code/codex.lua", layout = true,
     old = '\tlocal xmax=8\n', new = '\tlocal xmax=PSP and 5 or 8\n' },

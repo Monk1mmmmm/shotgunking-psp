@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include "host.h"
 #include "plat.h"
@@ -261,6 +263,47 @@ static char *apply_src_patches(lua_State *L, const char *name, char *src, size_t
     return src;
 }
 
+/* bytecode cache (PSP: --bccache DIR): compiling the game's ~30k lines takes ~1 s on the PSP. The compiled chunk
+   is saved under DIR keyed by a hash of the (patched) source and this build; later boots load it instead. */
+static const char *g_bc_dir;
+static uint32_t fnv1a(const void *p, size_t n, uint32_t h)
+{
+    const unsigned char *c = p;
+    for (size_t i = 0; i < n; i++) { h ^= c[i]; h *= 16777619u; }
+    return h;
+}
+static int bc_writer(lua_State *L, const void *p, size_t sz, void *ud) { (void)L; return fwrite(p, 1, sz, (FILE *)ud) != sz; }
+static int bc_cache_load(lua_State *L, const char *name, const char *src, size_t n, const char *chunk)
+{
+    if (!g_bc_dir) return luaL_loadbuffer(L, src, n, chunk);
+    static const char stamp[] = __DATE__ " " __TIME__;
+    uint32_t h = fnv1a(stamp, sizeof stamp, fnv1a(src, n, 2166136261u));
+    char path[600], fn[300];
+    size_t k = 0;
+    for (const char *q = name; *q && k < sizeof fn - 1; q++) fn[k++] = isalnum((unsigned char)*q) ? *q : '_';
+    fn[k] = 0;
+    snprintf(path, sizeof path, "%s/%s.%08x.luac", g_bc_dir, fn, (unsigned)h);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long m = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        char *bc = m > 0 ? malloc((size_t)m) : NULL;
+        int ok = bc && fread(bc, 1, (size_t)m, f) == (size_t)m;
+        fclose(f);
+        if (ok && luaL_loadbufferx(L, bc, (size_t)m, chunk, "b") == LUA_OK) { free(bc); return LUA_OK; }
+        free(bc);
+        lua_settop(L, lua_gettop(L) - (ok ? 1 : 0));   /* drop the load error message, recompile below */
+        remove(path);
+    }
+    int r = luaL_loadbuffer(L, src, n, chunk);
+    if (r == LUA_OK && (f = fopen(path, "wb"))) {
+        int bad = lua_dump(L, bc_writer, f);
+        if (fclose(f) || bad) remove(path);
+    }
+    return r;
+}
+
 static int load_vfs_chunk(lua_State *L, const char *name)
 {
     size_t n;
@@ -270,7 +313,7 @@ static int load_vfs_chunk(lua_State *L, const char *name)
     src = apply_src_patches(L, name, src, &n);
     char chunk[300];
     snprintf(chunk, sizeof chunk, "@%s", name);
-    int r = luaL_loadbuffer(L, src, n, chunk);
+    int r = bc_cache_load(L, name, src, n, chunk);
     free(src);
     if (r) return lua_error(L);
     push_tenv(L);
@@ -432,6 +475,7 @@ int host_init(int argc, char **argv)
         else if (!strcmp(argv[i], "--main") && i + 1 < argc) main_file = argv[++i];
         else if (!strcmp(argv[i], "--patch") && i + 1 < argc && npatch < 8) patches[npatch++] = argv[++i];
         else if (!strcmp(argv[i], "--psp") && npatch < 8) { patches[npatch++] = "runtime/lua/psp.lua"; srcpatch = "runtime/lua/psp_src.lua"; }
+        else if (!strcmp(argv[i], "--bccache") && i + 1 < argc) { g_bc_dir = argv[++i]; mkdir(g_bc_dir, 0777); }
         else if (!strcmp(argv[i], "--trace")) { g_trace = 1; remove("trace.txt"); }
         else if (!strcmp(argv[i], "--srcpatch") && i + 1 < argc) srcpatch = argv[++i];
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) vfs_set_root(argv[++i]);
@@ -446,6 +490,7 @@ int host_init(int argc, char **argv)
         return -1;
     }
     win_init();
+    plat_loading(1);
     time_reset();
 
     lua_State *L = G_L = luaL_newstate();

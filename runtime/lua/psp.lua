@@ -92,6 +92,46 @@ function draw_button(but, x, y, ...)
   return 8
 end
 
+-- D-pad snap between buttons (track_but_ctrl patch), the ftl-psp way. Each entry: b (button, w/h), x,y (centre).
+-- 1) buttons entirely on the pressed side that overlap the current one across the direction: smallest edge gap,
+--    ties to the closest centre across; 2) otherwise the nearest centre in a cone around the direction.
+function psp_snap(buts, sel, dx, dy)
+  local fw, fh = sel.b.w or 0, sel.b.h or 0
+  local fx, fy = sel.x - fw / 2, sel.y - fh / 2
+  local eps = 1.5
+  local best, bs
+  for b in all(buts) do
+    if b ~= sel then
+      local w, h = b.b.w or 0, b.b.h or 0
+      local x, y = b.x - w / 2, b.y - h / 2
+      local gap, ov
+      if dx ~= 0 then
+        gap = dx > 0 and x - (fx + fw) or fx - (x + w)
+        ov = y < fy + fh - eps and y + h > fy + eps
+      else
+        gap = dy > 0 and y - (fy + fh) or fy - (y + h)
+        ov = x < fx + fw - eps and x + w > fx + eps
+      end
+      if gap >= -eps and ov then
+        local sc = (gap + .01 * (dx ~= 0 and abs(b.y - sel.y) or abs(b.x - sel.x))) / (b.b.track_boost or 1)
+        if not best or sc < bs then best, bs = b, sc end
+      end
+    end
+  end
+  if best then return best end
+  for b in all(buts) do
+    if b ~= sel then
+      local vx, vy = b.x - sel.x, b.y - sel.y
+      local along, perp = vx * dx + vy * dy, abs(vx * dy - vy * dx)
+      if along > 1 and perp <= along * 1.8 then
+        local sc = (along + 2 * perp) / (b.b.track_boost or 1)
+        if not best or sc < bs then best, bs = b, sc end
+      end
+    end
+  end
+  return best
+end
+
 -- per-frame inputs for the mk_but patch (psp_src.lua): cursor still and no click -> idle buttons skip frames
 psp_fc, psp_force_aim, psp_still = 0, false, false
 local lmx, lmy, lcm

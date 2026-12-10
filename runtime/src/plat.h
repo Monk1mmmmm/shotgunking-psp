@@ -10,5 +10,7 @@ void plat_headless_pad(int connected);
 void plat_headless_mouse(const char *spec);
 void plat_headless_press(const char *spec);
 void plat_poll(void);
+void plat_loading(int on);    /* boot loading animation until the first present (PSP; no-op elsewhere) */
+void plat_loading_tick(void);
 void plat_fatal(const char *msg);  /* show an error to the player (stderr / PSP screen), wait for a key */
 #endif

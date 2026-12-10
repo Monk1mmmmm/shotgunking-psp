@@ -216,3 +216,6 @@ void plat_fatal(const char *msg)
 }
 
 uint64_t plat_ticks_us(void) { return SDL_GetTicksNS() / 1000; }
+
+void plat_loading(int on) { (void)on; }
+void plat_loading_tick(void) {}

@@ -11,6 +11,7 @@
 #include <pspaudio.h>
 #include <psppower.h>
 #include <pspsdk.h>
+#include <math.h>
 #include <psprtc.h>
 #include <pspdebug.h>
 #include <pspgu.h>
@@ -166,8 +167,78 @@ static int tex_ok(const uint8_t *p, int stride) { return !((uintptr_t)p & 15) &&
 
 static int pow2(int v) { int p = 1; while (p < v) p <<= 1; return p; }
 
+/* ---- boot loading screen: from the moment the data is readable until the game's first frame, the five white
+   pieces of YOUR gfx.png (pawn..queen, row y 432) hop in a wave on the game's background colour (palette
+   colour 1), bottom right. Driven by plat_loading_tick() from file reads (the load is single-threaded). */
+#include "img.h"
+static int g_loading;
+static uint32_t g_load_t0, g_load_last, g_load_bg;
+static uint32_t __attribute__((aligned(64))) g_load_tex[16 * 128];   /* 128x16 8888: 5 pieces */
+void plat_loading(int on)
+{
+    if (!on) { g_loading = 0; return; }
+    if (g_load_bg) goto armed;   /* re-armed later in the boot (after the publisher logo): pieces already cut */
+    int w, h;
+    uint8_t *img = img_load_rgba("assets/gfx/gfx.png", &w, &h);
+    if (!img || w < 80 || h < 448) { free(img); return; }
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 128; x++) {
+            uint32_t c = 0;
+            if (x < 80) {
+                const uint8_t *p = img + ((size_t)(432 + y) * w + x) * 4;
+                c = (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];   /* RGBA -> ABGR */
+            }
+            g_load_tex[y * 128 + x] = c;
+        }
+    free(img);
+    uint32_t pal[4];
+    uint32_t bg = img_unique_colors("assets/gfx/gfx.png", pal, 4) >= 2 ? pal[1] : 0;   /* ARGB */
+    g_load_bg = 0xff000000u | (bg & 0xff) << 16 | (bg & 0xff00) | (bg >> 16 & 0xff);
+    sceKernelDcacheWritebackRange(g_load_tex, sizeof g_load_tex);
+armed:
+    g_loading = 1;
+    g_load_t0 = plat_ticks();
+    g_load_last = 0;
+    plat_loading_tick();
+}
+void plat_loading_tick(void)
+{
+    if (!g_loading) return;
+    uint32_t now = plat_ticks();
+    if (g_load_last && now - g_load_last < 33) return;
+    g_load_last = now;
+    if (!g_gu) gu_init();
+    sceGuStart(GU_DIRECT, g_list[g_li]);
+    g_li ^= 1;
+    sceGuClearColor(g_load_bg);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+    sceGuTexImage(0, 128, 16, 128, g_load_tex);
+    sceGuTexFlush();
+    float ph = (now - g_load_t0) / 700.0f;   /* one wave every 0.7 s */
+    for (int i = 0; i < 5; i++) {
+        float k = ph - i * 0.12f;
+        k -= (int)k;
+        int hop = k < 0.3f ? (int)(sinf(k / 0.3f * 3.14159265f) * 8) * 2 : 0;   /* 2x pixels */
+        TVert *v = sceGuGetMemory(2 * sizeof(TVert));
+        int x = FB_W - 16 - (5 - i) * 34, y = FB_H - 16 - 32 - hop;
+        v[0].u = (uint16_t)(i * 16); v[0].v = 0; v[0].x = (int16_t)x; v[0].y = (int16_t)y; v[0].z = 0;
+        v[1].u = (uint16_t)(i * 16 + 16); v[1].v = 16; v[1].x = (int16_t)(x + 32); v[1].y = (int16_t)(y + 32); v[1].z = 0;
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
+    }
+    sceGuDisable(GU_BLEND);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    sceGuFinish();
+    sceGuSync(0, 0);
+    sceGuSwapBuffers();
+}
+
 void plat_present(Window *w)
 {
+    g_loading = 0;   /* the game draws from now on */
     plat_init();
     if (!g_gu) gu_init();
     Surface *s = w->screen, *o = w->overlay;

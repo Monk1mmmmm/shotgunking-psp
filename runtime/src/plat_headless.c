@@ -130,3 +130,6 @@ void plat_fatal(const char *msg) { fprintf(stderr, "error: %s\n", msg); }
 
 #include <time.h>
 uint64_t plat_ticks_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
+
+void plat_loading(int on) { (void)on; }
+void plat_loading_tick(void) {}

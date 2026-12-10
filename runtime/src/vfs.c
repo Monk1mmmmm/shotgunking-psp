@@ -1,4 +1,5 @@
 #include "vfs.h"
+#include "plat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,6 +143,7 @@ FILE *vfs_open_section(const char *name, uint32_t *len, uint32_t *x0, uint32_t *
 
 void *vfs_read(const char *name, size_t *size)
 {
+    plat_loading_tick();
     const PakEnt *e = pak_find(name);
     if (e) {
         char *buf = malloc((size_t)e->size + 1);
