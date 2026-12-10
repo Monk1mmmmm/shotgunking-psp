@@ -36,7 +36,7 @@ return {
        .. '\t\t\tif not (sq.c_deep or sq.penta or sq.waypoint or sq.flagstone or sq.hole or sq.c_was_hole or sq.show or sq.c_show '
        .. 'or sq.selectable or (sq.highlight and not MOUSE and playing and ctrl_mode=="move") '
        .. 'or (sq.danger[1] and (info or show_danger_zone or mode.always_show_danger or VISION)) or DEV or SHOW_DIST or SHOW_PDIST or SHOW_DANGER) then '
-       .. 'spr(sq.moat and 28+sq.cl or 30+sq.cl,x,y,1,1+3/16) return end\n'
+       .. 'if not psp_bc_on then spr(sq.moat and 28+sq.cl or 30+sq.cl,x,y,1,1+3/16) end return end\n'
        .. '\n\t\t\tlocal icl=3-sq.cl\n' },
   -- draw_game y-sort: 15 del()+add() on the ~200-entity list each drawn frame (~1.4 ms) -> one native pass
   { file = "code.lua",
@@ -46,6 +46,22 @@ return {
   { file = "code.lua",
     old = '\t\tfor e in all(ents) do exe(e.drs) end\n',
     new = '\t\tfor e in all(ents) do local f=e.drs if f then f() end end\n' },
+  -- checkerboard: no sinking-in / sinking-out animation of the 64 squares (Roman: cut it); same random draws
+  { file = "code.lua",
+    old = '\t\t\tsq.c_deep=tempo+c*(tempo-8)+irnd(8)\t\t\n\t\tend\n',
+    new = '\t\t\tsq.c_deep=tempo+c*(tempo-8)+irnd(8)\t\t\n\t\tend\n\t\tif PSP then sq.c_deep=nil end\n' },
+  { file = "code.lua",
+    old = '\t\t\t\tsq.c_deep=1\n\t\t\t\tsq.rev_c=true\n',
+    new = '\t\t\t\tif not PSP then sq.c_deep=1 end\n\t\t\t\tsq.rev_c=true\n' },
+  -- prerendered checkerboard: an entity drawn just before the squares copies the board's tiles in one go
+  -- (api_port.c psp_board_cache); squares then skip their own tile (a plain square draws nothing)
+  { file = "code.lua",
+    old = '\t-- SQUARES\t\n\tlocal tempo=60\n\tsquares={}\t\n',
+    new = '\t-- SQUARES\t\n\tlocal tempo=60\n\tsquares={}\t\n'
+       .. '\tif PSP and psp_board_cache then local bc=mke() bc.dp=DP_BOARD bc.dr=function() psp_bc_on=psp_board_cache(squares) end end\n' },
+  { file = "code.lua",   -- with the copy on, a square's own tile stops at 16 rows (the next square covers the rest)
+    old = '\t\t\tspr(fr,x,y,1,1+3/16)\n',
+    new = '\t\t\tspr(fr,x,y,1,(psp_bc_on and sq.py<ymax-1) and 1 or 1+3/16)\n' },
   -- lang.lua: the "key:N:text" pattern on every language-file line (backtracking .+ is slow on the PSP)
   { file = "code/lang.lua",
     old = 'match(s, "(.+):(%d+):(.+)")',

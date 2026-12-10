@@ -306,6 +306,13 @@ local function psp_inter(f)
   end
 end
 
+-- prerendered checkerboard (psp_src.lua): on only once its entity drew this frame
+local _draw_game = draw_game
+function draw_game(...)
+  psp_bc_on = false
+  return _draw_game(...)
+end
+
 -- ---------------------------------------------------------------- hook init_game / new_level
 local _init_game = init_game
 function init_game(...)

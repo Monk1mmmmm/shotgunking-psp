@@ -7,6 +7,8 @@
 #include "host.h"
 #include "plat.h"
 #include "gfx.h"
+#include "surf.h"
+#include <stdlib.h>
 #include "lstate.h"
 #include "lobject.h"
 #include "ltable.h"
@@ -41,6 +43,105 @@ static int global_is(lua_State *L, int env, const char *k, const void *p)
     int r = lua_topointer(L, -1) == p;
     lua_pop(L, 1);
     return r;
+}
+
+/* ---- prerendered checkerboard (PSP): psp_board_cache(squares) draws every square's tile -- spr(30+cl, or 28+cl
+   on a moat row, x, y, 1, 1+3/16), in list order -- as one copy of the 2x pixels it made the first time, and
+   returns true; the squares then draw only what goes on top of their tile. Remade when a square's tile or
+   position changes or the draw state differs; false (squares draw themselves) while a square is sinking
+   (c_deep), shifted (dcx/dcy), or the target/clip/palette state is not the one the copy was made in. */
+static struct {
+    int valid, n, wx0, wy0, w, h;          /* region in world px (1x), buffer is 2w x 2h */
+    uint32_t sig;
+    uint8_t *px, *row_full;                /* 0xff = transparent */
+    Surface *target, *sheet; Grid grid;
+    int camx_mod;                          /* unused */
+    int cx0, cy0, cx1, cy1;
+    uint8_t drawpal[256], palt[256];
+    uint32_t sfillp[256];
+} g_bc;
+static int bc_state_same(void)
+{
+    return g_bc.target == ST->target && g_bc.sheet == ST->sheet && !memcmp(&g_bc.grid, &ST->grid, sizeof(Grid)) &&
+           g_bc.cx0 == ST->cx0 && g_bc.cy0 == ST->cy0 && g_bc.cx1 == ST->cx1 && g_bc.cy1 == ST->cy1 &&
+           !memcmp(g_bc.drawpal, ST->drawpal, 256) && !memcmp(g_bc.palt, ST->palt, 256) &&
+           !memcmp(g_bc.sfillp, ST->sfillp, sizeof g_bc.sfillp);
+}
+static int l_psp_board_cache(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    Surface *T = ST->target;
+    int n = (int)luaL_len(L, 1);
+    if (n <= 0 || n > 256 || !T || !T->hpx || HS_HALF || !ST->blend_identity) { lua_pushboolean(L, 0); return 1; }
+    int xs[256], ys[256], frs[256];
+    uint32_t sig = 2166136261u;
+    int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30);
+    for (int i = 0; i < n; i++) {
+        lua_rawgeti(L, 1, i + 1);
+        int sq = lua_gettop(L);
+        if (!lua_istable(L, sq)) { lua_pushboolean(L, 0); return 1; }
+        lua_getfield(L, sq, "c_deep"); lua_getfield(L, sq, "dcx"); lua_getfield(L, sq, "dcy");
+        int bad = lua_toboolean(L, -3) || lua_tonumber(L, -2) != 0 || lua_tonumber(L, -1) != 0;
+        lua_pop(L, 3);
+        if (bad) { lua_pushboolean(L, 0); return 1; }
+        lua_getfield(L, sq, "x"); lua_getfield(L, sq, "y"); lua_getfield(L, sq, "cl"); lua_getfield(L, sq, "moat");
+        xs[i] = (int)floor(lua_tonumber(L, -4));
+        ys[i] = (int)floor(lua_tonumber(L, -3));
+        frs[i] = (lua_toboolean(L, -1) ? 28 : 30) + (int)lua_tonumber(L, -2);
+        lua_settop(L, sq - 1);
+        sig = (sig ^ (uint32_t)xs[i]) * 16777619u; sig = (sig ^ (uint32_t)ys[i]) * 16777619u;
+        sig = (sig ^ (uint32_t)frs[i]) * 16777619u;
+        if (xs[i] < x0) x0 = xs[i];
+        if (ys[i] < y0) y0 = ys[i];
+        if (xs[i] + 16 > x1) x1 = xs[i] + 16;
+        if (ys[i] + 19 > y1) y1 = ys[i] + 19;
+    }
+    int W = (x1 - x0) * 2, H = (y1 - y0) * 2;
+    if (!g_bc.valid || g_bc.sig != sig || g_bc.n != n || !bc_state_same()) {
+        /* make: the region must lie fully inside the buffer and the clip */
+        int tx = (x0 - ST->camx) * 2, ty = (y0 - ST->camy) * 2;
+        if (tx < 0 || ty < 0 || tx + W > T->hw || ty + H > T->hh || x0 - ST->camx < ST->cx0 || y0 - ST->camy < ST->cy0 ||
+            x1 - ST->camx > ST->cx1 + 1 || y1 - ST->camy > ST->cy1 + 1) { g_bc.valid = 0; lua_pushboolean(L, 0); return 1; }
+        uint8_t *save = malloc((size_t)W * H), *px = realloc(g_bc.px, (size_t)W * H), *rf = realloc(g_bc.row_full, (size_t)H);
+        if (!save || !px || !rf) { free(save); if (px) g_bc.px = px; if (rf) g_bc.row_full = rf; g_bc.valid = 0; lua_pushboolean(L, 0); return 1; }
+        g_bc.px = px; g_bc.row_full = rf;
+        for (int r = 0; r < H; r++) {
+            uint8_t *d = T->hpx + (size_t)(ty + r) * T->hw + tx;
+            memcpy(save + (size_t)r * W, d, (size_t)W);
+            memset(d, 0xff, (size_t)W);
+        }
+        for (int i = 0; i < n; i++) spr_ext((unsigned)frs[i], xs[i], ys[i], 1, 1 + 3 / 16.0, 0, 0);
+        for (int r = 0; r < H; r++) {
+            uint8_t *d = T->hpx + (size_t)(ty + r) * T->hw + tx, *c = px + (size_t)r * W, *sv = save + (size_t)r * W;
+            memcpy(c, d, (size_t)W);
+            int full = 1;
+            for (int k = 0; k < W; k++) if (c[k] == 0xff) { d[k] = sv[k]; full = 0; }
+            rf[r] = (uint8_t)full;
+        }
+        free(save);
+        g_bc.valid = 1; g_bc.sig = sig; g_bc.n = n; g_bc.wx0 = x0; g_bc.wy0 = y0; g_bc.w = W; g_bc.h = H;
+        g_bc.target = T; g_bc.sheet = ST->sheet; g_bc.grid = ST->grid;
+        g_bc.cx0 = ST->cx0; g_bc.cy0 = ST->cy0; g_bc.cx1 = ST->cx1; g_bc.cy1 = ST->cy1;
+        memcpy(g_bc.drawpal, ST->drawpal, 256); memcpy(g_bc.palt, ST->palt, 256);
+        memcpy(g_bc.sfillp, ST->sfillp, sizeof g_bc.sfillp);
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    /* copy, clipped to the clip rectangle (in 2x px) */
+    int tx = (x0 - ST->camx) * 2, ty = (y0 - ST->camy) * 2;
+    int cx0 = ST->cx0 * 2, cy0 = ST->cy0 * 2, cx1 = (ST->cx1 + 1) * 2, cy1 = (ST->cy1 + 1) * 2;
+    if (cx1 > T->hw) cx1 = T->hw;
+    if (cy1 > T->hh) cy1 = T->hh;
+    int a0 = tx < cx0 ? cx0 - tx : 0, a1 = tx + W > cx1 ? cx1 - tx : W;
+    for (int r = 0; r < H; r++) {
+        int yy = ty + r;
+        if (yy < cy0 || yy >= cy1 || a1 <= a0) continue;
+        uint8_t *d = T->hpx + (size_t)yy * T->hw + tx, *c = g_bc.px + (size_t)r * W;
+        if (g_bc.row_full[r]) memcpy(d + a0, c + a0, (size_t)(a1 - a0));
+        else for (int k = a0; k < a1; k++) if (c[k] != 0xff) d[k] = c[k];
+    }
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
 /* upe() counters: for every key "c_*" of e: n = n + (rev and 1 or -1); e[k] = n > 0 and n or nil.
@@ -497,7 +598,7 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_fast_palrst", l_psp_fast_palrst},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
                                    {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};
