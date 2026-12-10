@@ -46,13 +46,6 @@ return {
   { file = "code.lua",
     old = '\t\tfor e in all(ents) do exe(e.drs) end\n',
     new = '\t\tfor e in all(ents) do local f=e.drs if f then f() end end\n' },
-  -- checkerboard: no sinking-in / sinking-out animation of the 64 squares (Roman: cut it); same random draws
-  { file = "code.lua",
-    old = '\t\t\tsq.c_deep=tempo+c*(tempo-8)+irnd(8)\t\t\n\t\tend\n',
-    new = '\t\t\tsq.c_deep=tempo+c*(tempo-8)+irnd(8)\t\t\n\t\tend\n\t\tif PSP then sq.c_deep=nil end\n' },
-  { file = "code.lua",
-    old = '\t\t\t\tsq.c_deep=1\n\t\t\t\tsq.rev_c=true\n',
-    new = '\t\t\t\tif not PSP then sq.c_deep=1 end\n\t\t\t\tsq.rev_c=true\n' },
   -- prerendered checkerboard: an entity drawn just before the squares copies the board's tiles in one go
   -- (api_port.c psp_board_cache); squares then skip their own tile (a plain square draws nothing)
   { file = "code.lua",

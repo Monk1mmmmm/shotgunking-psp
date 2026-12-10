@@ -60,12 +60,29 @@ static void register_stubs(lua_State *L)
 /* --apitime: every native is wrapped to accumulate its own time and call count (reported with --perf) */
 int g_apitime;
 #define API_MAX 512
-static struct { const char *name; lua_CFunction f; uint64_t us; uint32_t n; } g_api[API_MAX];
+static struct { const char *name; lua_CFunction f; uint64_t us; uint32_t n; uint32_t sv[6]; } g_api[API_MAX];
 static int g_napi;
+/* SUGAR_SURVEY=1 with --apitime: per native, how often it ran with draw state a GPU renderer must handle:
+   0 blend table not identity, 1 sfillp pattern set (any colour), 2 offscreen target, 3 half mode,
+   4 fillp set, 5 drawpal not identity (0..15) */
+#include "gfx.h"
+static int g_survey = -1;
+static void survey(int i)
+{
+    if (g_survey < 0) g_survey = getenv("SUGAR_SURVEY") != NULL;
+    if (!g_survey || !ST || !ST->target) return;
+    if (!ST->blend_identity) g_api[i].sv[0]++;
+    for (int c = 0; c < 256; c++) if ((ST->sfillp[c] >> 16) != 0) { g_api[i].sv[1]++; break; }
+    if (!ST->target->hpx) g_api[i].sv[2]++;
+    if (HS_HALF) g_api[i].sv[3]++;
+    if (ST->fillp) g_api[i].sv[4]++;
+    for (int c = 0; c < 16; c++) if (ST->drawpal[c] != c) { g_api[i].sv[5]++; break; }
+}
 
 static int api_timed(lua_State *L)
 {
     int i = (int)lua_tointeger(L, lua_upvalueindex(1));
+    survey(i);
     uint64_t t0 = plat_ticks_us();
     int r = g_api[i].f(L);
     g_api[i].us += plat_ticks_us() - t0;
@@ -93,7 +110,14 @@ void host_api_report(int frames)
         fprintf(stderr, "[api]   %-12s %6.2f ms/frame %6.1f calls/frame\n", g_api[i].name, g_api[i].us / 1000.0 / frames,
                 g_api[i].n / (double)frames);
     }
-    for (int i = 0; i < g_napi; i++) { g_api[i].us = 0; g_api[i].n = 0; }
+    if (g_survey > 0)
+        for (int i = 0; i < g_napi; i++) {
+            uint32_t *v = g_api[i].sv;
+            if (g_api[i].n && (v[0] | v[1] | v[2] | v[3] | v[4] | v[5]))
+                fprintf(stderr, "[survey] %-12s n %6u blend %5u sfillp %5u offscr %5u half %5u fillp %5u pal %5u\n",
+                        g_api[i].name, g_api[i].n, v[0], v[1], v[2], v[3], v[4], v[5]);
+        }
+    for (int i = 0; i < g_napi; i++) { g_api[i].us = 0; g_api[i].n = 0; memset(g_api[i].sv, 0, sizeof g_api[i].sv); }
     (void)api_cmp;
 }
 
