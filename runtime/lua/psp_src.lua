@@ -130,6 +130,17 @@ return {
        .. '\t\tif sl and sl~=sel then sel=sl pad_cursor.sel=sel if sel.b.pad_cursor then sfx("tic") end end\n'
        .. '\t\tdx,dy=0,0\n\tend\n'
        .. '\tif sel and abs(dx)+abs(dy)>0 then\n\t\tlocal a={}\n' },
+  -- title menus (menu_ctrl): items side by side (START / BACK under the rank panel) are steps of the up/down list
+  -- only; on the PSP left/right also moves to the item beside the current one on the same row
+  { file = "code/gamepad.lua", layout = true,
+    old = '\tlocal skip_ctrl=false\n\trepeat\n',
+    new = '\tlocal skip_ctrl=false\n'
+       .. '\tif PSP and not ingameover and not selectedButton.isRankPan and not selectedButton.slider and not selectedButton.opt then\n'
+       .. '\t\tlocal d=btnrp("leftStickX+") and 1 or btnrp("leftStickX-") and -1 or 0\n'
+       .. '\t\tlocal nb=d~=0 and menu[selectedOption+1+d]\n'
+       .. '\t\tif nb and not nb.skip and nb.y and abs(nb.y-selectedButton.y)<4 and (nb.x-selectedButton.x)*d>0 then\n'
+       .. '\t\t\tselectedOption=selectedOption+d sfx("tic",.5)\n\t\tend\n\tend\n'
+       .. '\trepeat\n' },
   -- title: Start/X opens the menu after half a second instead of only after the 4 s entrance animation
   { file = "code/menu.lua", layout = true,
     old = 'if intro and mcl and bg.t>240 then', new = 'if intro and mcl and bg.t>(PSP and 30 or 240) then' },
