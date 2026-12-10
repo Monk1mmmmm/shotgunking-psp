@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <sys/stat.h>
 
 static char g_data[512];
 static char g_root[512] = ".";
@@ -15,12 +16,30 @@ int vfs_init(const char *data_dir)
 
 void vfs_set_root(const char *dir) { snprintf(g_root, sizeof g_root, "%s", dir); }
 
+/* read-only fallback root (PSP: install dir holds lang/, saves live in ms0:/PSP/SAVEDATA/...) */
+static char g_root_ro[512];
+void vfs_set_root_ro(const char *dir) { snprintf(g_root_ro, sizeof g_root_ro, "%s", dir); }
+
 const char *vfs_root_path(const char *rel)
 {
     static char out[1024];
     while (rel[0] == '.' && (rel[1] == '/' || rel[1] == '\\')) rel += 2;
     if (!strcmp(rel, ".")) rel = "";
     snprintf(out, sizeof out, "%s/%s", g_root, rel);
+    for (char *c = out; *c; c++) if (*c == '\\') *c = '/';
+    return out;
+}
+
+const char *vfs_root_rpath(const char *rel)
+{
+    const char *p = vfs_root_path(rel);
+    if (!g_root_ro[0]) return p;
+    struct stat st;
+    if (stat(p, &st) == 0) return p;
+    static char out[1024];
+    while (rel[0] == '.' && (rel[1] == '/' || rel[1] == '\\')) rel += 2;
+    if (!strcmp(rel, ".")) rel = "";
+    snprintf(out, sizeof out, "%s/%s", g_root_ro, rel);
     for (char *c = out; *c; c++) if (*c == '\\') *c = '/';
     return out;
 }
@@ -41,7 +60,9 @@ const char *vfs_host_path(const char *name)
             if (n > 0 && strcmp(seg[n - 1], "_up") != 0) n--;
             else if (n < 64) strcpy(seg[n++], "_up");
         } else if (n < 64 && len < 128) {
-            memcpy(seg[n], s, len); seg[n][len] = 0; n++;
+            memcpy(seg[n], s, len); seg[n][len] = 0;
+            for (char *c = seg[n]; *c; c++) if (*c == '*') *c = '@';  /* glob listings: '*' is illegal on FAT */
+            n++;
         }
         if (*p) p++;
     }
@@ -76,7 +97,7 @@ int vfs_exists(const char *name)
 
 void *vfs_read_root(const char *rel, size_t *size)
 {
-    FILE *f = fopen(vfs_root_path(rel), "rb");
+    FILE *f = fopen(vfs_root_rpath(rel), "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
@@ -94,7 +115,7 @@ int vfs_glob(const char *pattern, vfs_glob_cb cb, void *ud)
 {
     const char *star = strstr(pattern, "<*>");
     if (!star) {
-        FILE *f = fopen(vfs_root_path(pattern), "rb");
+        FILE *f = fopen(vfs_root_rpath(pattern), "rb");
         if (f) fclose(f);
         if (vfs_exists(pattern) || f) { cb(pattern, NULL, ud); return 1; }
         return 0;
@@ -129,7 +150,10 @@ int vfs_glob(const char *pattern, vfs_glob_cb cb, void *ud)
     size_t dl = slash ? (size_t)(slash - pre) : 0;
     memcpy(dir, pre, dl); dir[dl] = 0;
     const char *fpre = slash ? slash + 1 : pre;
-    DIR *d = opendir(vfs_root_path(dl ? dir : "."));
+    for (int pass = 0; pass < 2; pass++) {
+    if (pass && !g_root_ro[0]) break;
+    if (pass) snprintf(key, sizeof key, "%s/%s", g_root_ro, dl ? dir : ".");
+    DIR *d = opendir(pass ? key : vfs_root_path(dl ? dir : "."));
     if (d) {
         struct dirent *e;
         while ((e = readdir(d))) {
@@ -143,10 +167,12 @@ int vfs_glob(const char *pattern, vfs_glob_cb cb, void *ud)
             int dup = 0;
             for (int i = 0; i < nseen; i++) if (!strcmp(seen[i], cap)) { dup = 1; break; }
             if (dup) continue;
+            if (nseen < 1024) snprintf(seen[nseen++], 96, "%s", cap);
             snprintf(path, sizeof path, "%s%s", pre, nm + fl);
             cb(path, cap, ud); n++;
         }
         closedir(d);
+    }
     }
     return n;
 }

@@ -1,5 +1,8 @@
 /* Sugar graphics core. Every algorithm follows docs/api/graphics.md (section refs in comments). */
 #include "gfx.h"
+#ifdef __PSP__
+#include <malloc.h>
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,11 +22,23 @@ static const uint32_t BOOT_PAL[34] = {
     0x07ffff, 0x00ffff, 0x1fff6b, 0xffff00, 0xffaa01, 0xff7690, 0xff84ff, 0xccfcff, 0x84ffff,
     0x83ffff, 0xcdffa3, 0xfffa80, 0xffd8a1, 0xffcdfc, 0xffdbff, 0xffffff};
 
+/* pixel buffers: 64-byte aligned on PSP so the GE can read them as textures */
+static uint8_t *px_alloc(size_t n)
+{
+#ifdef __PSP__
+    uint8_t *p = memalign(64, n);
+    if (p) memset(p, 0, n);
+    return p;
+#else
+    return calloc(n, 1);
+#endif
+}
+
 Surface *surf_new(int w, int h)
 {
     Surface *s = calloc(1, sizeof *s);
     s->w = w; s->h = h;
-    s->px = calloc((size_t)(w > 0 ? w : 1) * (size_t)(h > 0 ? h : 1), 1);
+    s->px = px_alloc((size_t)(w > 0 ? w : 1) * (size_t)(h > 0 ? h : 1));
     return s;
 }
 
@@ -40,7 +55,7 @@ void surf_enable_hires(Surface *s)
 {
     free(s->hpx);
     s->hw = 2 * s->w; s->hh = 2 * s->h;
-    s->hpx = calloc((size_t)s->hw * s->hh, 1);
+    s->hpx = px_alloc((size_t)s->hw * s->hh);
 }
 
 /* half mode: anchor (target coords) keeps its 2x position, everything else is drawn 1:1 around it.

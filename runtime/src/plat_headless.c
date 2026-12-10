@@ -125,3 +125,5 @@ void plat_poll(void)
         for (int k = 0; am[k].n; k++) if (!strcmp(am[k].n, g_press[i].what)) g_in.pad.axis[am[k].a] = 1;
     }
 }
+
+void plat_fatal(const char *msg) { fprintf(stderr, "error: %s\n", msg); }

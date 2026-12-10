@@ -24,7 +24,7 @@ static int l_file(lua_State *L)
         lua_pushboolean(L, f != NULL);
         return 1;
     }
-    const char *hp = vfs_root_path(path);
+    const char *hp = vfs_root_rpath(path);
     FILE *f = fopen(hp, "rb");
     if (f) {
         fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
@@ -94,7 +94,7 @@ static int l_ls(lua_State *L)
 {
     const char *dir = luaL_optstring(L, 1, ".");
     lua_newtable(L);
-    DIR *d = opendir(vfs_root_path(dir));
+    DIR *d = opendir(vfs_root_rpath(dir));
     if (!d) return 1;
     struct dirent *e; int k = 1;
     while ((e = readdir(d))) { lua_pushstring(L, e->d_name); lua_rawseti(L, -2, k++); }
@@ -105,12 +105,12 @@ static int l_ls(lua_State *L)
 static int l_isfile(lua_State *L)
 {
     const char *p = luaL_checkstring(L, 1);
-    lua_pushboolean(L, is_reg(vfs_root_path(p)) || vfs_exists(p));
+    lua_pushboolean(L, is_reg(vfs_root_rpath(p)) || vfs_exists(p));
     return 1;
 }
 static int l_isfolder(lua_State *L)
 {
-    lua_pushboolean(L, is_dir(vfs_root_path(luaL_checkstring(L, 1))));
+    lua_pushboolean(L, is_dir(vfs_root_rpath(luaL_checkstring(L, 1))));
     return 1;
 }
 static int l_mkdir(lua_State *L)

@@ -9,6 +9,8 @@ extern lua_State *G_L;
 int  host_init(int argc, char **argv);  /* create state, register API, run prelude + main file */
 int  host_call_global(const char *fn);  /* call _init/_update/_draw if defined; 0 ok, -1 error */
 void host_shutdown(void);
+void host_prof_start(void);   /* Lua sampling profiler (--luaprof) */
+void host_prof_report(void);
 
 /* registration helper for API modules: overrides stubs */
 void host_register(const luaL_Reg *fns);
@@ -22,4 +24,5 @@ void api_time_register(lua_State *L);
 void api_input_register(lua_State *L);
 void api_text_register(lua_State *L);
 void api_audio_register(lua_State *L);
+void api_port_register(lua_State *L);
 #endif

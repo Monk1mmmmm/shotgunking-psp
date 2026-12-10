@@ -1,4 +1,5 @@
 #include "host.h"
+#include "plat.h"
 #include "vfs.h"
 #include "win.h"
 #include "timing.h"
@@ -128,12 +129,52 @@ static int pcall_tb(lua_State *L, int nargs, int nres)
     return r;
 }
 
+/* platform source patches (--srcpatch file.lua returning {{file=, old=, new=}, ...}): plain-text replacements applied
+   to game files as they load. Each old text must occur exactly once, else the patch is skipped with a warning. */
+static char *apply_src_patches(lua_State *L, const char *name, char *src, size_t *n)
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, "src_patches");
+    if (!lua_istable(L, -1)) { lua_pop(L, 1); return src; }
+    int np = (int)lua_rawlen(L, -1);
+    for (int i = 1; i <= np; i++) {
+        lua_rawgeti(L, -1, i);
+        lua_getfield(L, -1, "file");
+        int mine = lua_isstring(L, -1) && !strcmp(lua_tostring(L, -1), name);
+        lua_pop(L, 1);
+        if (mine && memchr(src, '\r', *n)) {   /* CRLF sources: drop CRs (same line numbers for Lua) */
+            size_t j = 0;
+            for (size_t k = 0; k < *n; k++) if (src[k] != '\r') src[j++] = src[k];
+            src[j] = 0; *n = j;
+        }
+        if (mine) {
+            size_t ol, nl;
+            lua_getfield(L, -1, "old"); const char *old = lua_tolstring(L, -1, &ol);
+            lua_getfield(L, -2, "new"); const char *nw = lua_tolstring(L, -1, &nl);
+            char *at = old && ol ? strstr(src, old) : NULL;
+            if (!at || strstr(at + 1, old)) {
+                fprintf(stderr, "[srcpatch] %s #%d: anchor %s, skipped\n", name, i, at ? "not unique" : "not found");
+            } else if (nw) {
+                size_t pre = (size_t)(at - src), post = *n - pre - ol;
+                char *r = malloc(pre + nl + post + 1);
+                memcpy(r, src, pre); memcpy(r + pre, nw, nl); memcpy(r + pre + nl, at + ol, post);
+                r[pre + nl + post] = 0;
+                free(src); src = r; *n = pre + nl + post;
+            }
+            lua_pop(L, 2);
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    return src;
+}
+
 static int load_vfs_chunk(lua_State *L, const char *name)
 {
     size_t n;
     char *src = vfs_read(name, &n);
     if (!src) src = vfs_read_root(name, &n);
     if (!src) return luaL_error(L, "require failed: cannot find '%s'", name);
+    src = apply_src_patches(L, name, src, &n);
     char chunk[300];
     snprintf(chunk, sizeof chunk, "@%s", name);
     int r = luaL_loadbuffer(L, src, n, chunk);
@@ -230,23 +271,83 @@ static void register_natives(lua_State *L, int nargs_start, int argc, char **arg
     api_input_register(L);
     api_text_register(L);
     api_audio_register(L);
+    api_port_register(L);
+}
+
+/* ---------- Lua sampling profiler (--luaprof): count hook, self + inclusive samples per function ---------- */
+#define PROF_MAX 4096
+static struct { char key[96]; unsigned self, incl; } g_prof[PROF_MAX];
+static int g_nprof, g_prof_on;
+static unsigned g_prof_samples;
+static int prof_slot(const char *k)
+{
+    for (int i = 0; i < g_nprof; i++) if (!strcmp(g_prof[i].key, k)) return i;
+    if (g_nprof >= PROF_MAX) return -1;
+    snprintf(g_prof[g_nprof].key, sizeof g_prof[0].key, "%s", k);
+    return g_nprof++;
+}
+static void prof_hook(lua_State *L, lua_Debug *ar)
+{
+    (void)ar;
+    lua_Debug d;
+    int seen[32], ns = 0;
+    g_prof_samples++;
+    for (int lv = 0; lv < 32 && lua_getstack(L, lv, &d); lv++) {
+        lua_getinfo(L, "Sn", &d);
+        char k[96];
+        if (d.what[0] == 'C') snprintf(k, sizeof k, "[C] %s", d.name ? d.name : "?");
+        else snprintf(k, sizeof k, "%s:%d %s", d.short_src, d.linedefined, d.name ? d.name : "");
+        int i = prof_slot(k);
+        if (i < 0) continue;
+        if (lv == 0) g_prof[i].self++;
+        int dup = 0;
+        for (int j = 0; j < ns; j++) if (seen[j] == i) dup = 1;
+        if (!dup) { g_prof[i].incl++; seen[ns++] = i; }
+    }
+}
+static int prof_cmp(const void *a, const void *b)
+{
+    const unsigned *x = (const unsigned *)((const char *)a + 96), *y = (const unsigned *)((const char *)b + 96);
+    return (int)y[1] - (int)x[1];
+}
+void host_prof_report(void)
+{
+    if (!g_prof_on || !g_prof_samples) return;
+    qsort(g_prof, (size_t)g_nprof, sizeof g_prof[0], prof_cmp);
+    fprintf(stderr, "[luaprof] %u samples; inclusive%% self%% function\n", g_prof_samples);
+    for (int i = 0; i < g_nprof && i < 70; i++)
+        fprintf(stderr, "[luaprof] %5.1f %5.1f %s\n", 100.0 * g_prof[i].incl / g_prof_samples,
+                100.0 * g_prof[i].self / g_prof_samples, g_prof[i].key);
+}
+void host_prof_start(void)
+{
+    g_prof_on = 1;
+    lua_sethook(G_L, prof_hook, LUA_MASKCOUNT, 997);
 }
 
 int host_init(int argc, char **argv)
 {
     const char *data = "extracted/data", *prelude = "extracted/exe_lua", *main_file = "code.lua";
-    const char *patches[8]; int npatch = 0;   /* platform Lua patches, run after the main chunk */
+    const char *patches[8], *srcpatch = NULL; int npatch = 0;
     int nargs_start = argc;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
         else if (!strcmp(argv[i], "--prelude") && i + 1 < argc) prelude = argv[++i];
         else if (!strcmp(argv[i], "--main") && i + 1 < argc) main_file = argv[++i];
         else if (!strcmp(argv[i], "--patch") && i + 1 < argc && npatch < 8) patches[npatch++] = argv[++i];
-        else if (!strcmp(argv[i], "--psp") && npatch < 8) patches[npatch++] = "runtime/lua/psp.lua";
+        else if (!strcmp(argv[i], "--psp") && npatch < 8) { patches[npatch++] = "runtime/lua/psp.lua"; srcpatch = "runtime/lua/psp_src.lua"; }
+        else if (!strcmp(argv[i], "--srcpatch") && i + 1 < argc) srcpatch = argv[++i];
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) vfs_set_root(argv[++i]);
         else if (!strcmp(argv[i], "--")) { nargs_start = i + 1; break; }
     }
     vfs_init(data);
+    if (!vfs_exists(main_file)) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "Game data not found (%s/%s).\nPut data.sgr, shotgun_king.exe and lang/ from your "
+                 "Steam install in game/,\nthen run tools/prepare_game.py (PSP: tools/package_psp.py).", data, main_file);
+        plat_fatal(msg);
+        return -1;
+    }
     win_init();
     time_reset();
 
@@ -260,8 +361,20 @@ int host_init(int argc, char **argv)
     lua_getglobal(L, "table"); lua_getfield(L, -1, "unpack"); lua_setglobal(L, "unpack"); lua_pop(L, 1);
     lua_newtable(L); lua_setfield(L, LUA_REGISTRYINDEX, "sugar_loaded");
     lua_getglobal(L, "debug"); lua_setfield(L, LUA_REGISTRYINDEX, "port_debug");
+    if (getenv("SUGAR_NOFAST")) srcpatch = NULL;   /* A/B check of the speed patches */
+    if (srcpatch) {
+        if (luaL_loadfile(L, srcpatch) || lua_pcall(L, 0, 1, 0)) {
+            fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
+            lua_pop(L, 1);
+        } else lua_setfield(L, LUA_REGISTRYINDEX, "src_patches");
+    }
 
     if (run_prelude_dir(L, prelude, nargs_start, argc, argv)) return -1;
+    /* PSP: native versions of the prelude's list helpers (same semantics, no VM work per element) */
+    if (srcpatch && luaL_dostring(L, "all=psp_all foreach=psp_foreach add=psp_add del=psp_del")) {
+        fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
+        lua_pop(L, 1);
+    }
 
     /* final engine chunk (system.md 1.2.6) */
     if (luaL_dostring(L, "init_rng() init_rng=nil _S={} _O={} for k,v in pairs(_G) do "

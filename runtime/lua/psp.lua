@@ -97,3 +97,17 @@ function add_soul_slot(...)
   end
   return unpack(r)
 end
+
+-- ---------------------------------------------------------------- speed
+-- pal_rst() runs after every entity draw (29 API calls each). Same effect in one native call, as long as
+-- pal/palt/sfillp are still the engine's (brd()/fbrd() swap pal for a no-op meanwhile: then use the original).
+do
+  local _pal_rst, npal, npalt, nsfillp = pal_rst, pal, palt, sfillp
+  local function native(f) return f and debug.getinfo(f, "S").what == "C" end
+  if psp_all and all == psp_all and _pal_rst and native(npal) and native(npalt) and native(nsfillp) then
+    function pal_rst()
+      if pal == npal and palt == npalt and sfillp == nsfillp then return psp_pal_rst() end
+      return _pal_rst()
+    end
+  end
+end

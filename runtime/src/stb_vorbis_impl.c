@@ -1,6 +1,5 @@
-/* stb_vorbis implementation unit (memory-only API) */
+/* stb_vorbis implementation unit (memory + FILE* pull API) */
 #define STB_VORBIS_NO_PUSHDATA_API
-#define STB_VORBIS_NO_STDIO
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wunused-value"
 #pragma GCC diagnostic ignored "-Wsign-compare"

@@ -10,6 +10,8 @@ int   vfs_exists(const char *name);
 const char *vfs_host_path(const char *name);
 /* writable game root (install dir equivalent: lang/, save/, settings.txt) */
 void vfs_set_root(const char *dir);
+void vfs_set_root_ro(const char *dir);     /* read-only fallback for root reads */
+const char *vfs_root_rpath(const char *rel); /* root path if it exists there, else the fallback */
 const char *vfs_root_path(const char *rel); /* "<root>/<rel>", static buffer */
 void *vfs_read_root(const char *rel, size_t *size);  /* read from disk root */
 /* expand "dir/pre<*>suf" against archive glob listings + disk root; cb(path, capture) per match.
