@@ -75,10 +75,11 @@ static void voice_open(Voice *v, Sample *s, uint32_t frame)
     if (s && (s->ogg || s->oggpath)) {
         int err = 0;
         if (s->oggpath) {
-            FILE *f = fopen(s->oggpath, "rb");
+            uint32_t len = 0;
+            FILE *f = s->oggpak ? vfs_open_section(s->oggpath, &len, NULL, NULL) : fopen(s->oggpath, "rb");
             if (f) {
                 setvbuf(f, NULL, _IOFBF, 32768);   /* few, large memory-stick reads */
-                v->v = stb_vorbis_open_file(f, 1, &err, NULL);
+                v->v = s->oggpak ? stb_vorbis_open_file_section(f, 1, &err, NULL, len) : stb_vorbis_open_file(f, 1, &err, NULL);
                 if (!v->v) fclose(f);
             }
         } else v->v = stb_vorbis_open_memory(s->ogg, (int)s->ogglen, &err, NULL);
@@ -346,16 +347,26 @@ Sample *audio_load(int music, const char *name, const char *path, double vol)
     size_t pl = strlen(path);
     if (pl > 4 && !strcmp(path + pl - 4, ".ogg")) {
         /* stream from disk: only the decoder state of playing voices is in RAM */
-        const char *hp = vfs_exists(path) ? vfs_host_path(path) : vfs_root_rpath(path);
-        FILE *f = fopen(hp, "rb");
+        uint32_t len = 0, x0 = 0, x1 = 0;
+        FILE *f = vfs_open_section(path, &len, &x0, &x1);
+        if (f && x0 && x1) {   /* pack index knows the length: nothing to open now */
+            fclose(f);
+            s->frames = x0; s->rate = x1 & 0xffffff; s->chans = 2;
+            s->oggpak = 1;
+            s->oggpath = strdup(path);
+            goto loaded;
+        }
+        if (!f) { const char *hp = vfs_exists(path) ? vfs_host_path(path) : vfs_root_rpath(path); f = fopen(hp, "rb"); len = 0; }
         int err = 0;
-        stb_vorbis *v = f ? stb_vorbis_open_file(f, 1, &err, NULL) : NULL;
+        stb_vorbis *v = NULL;
+        if (f) v = len ? stb_vorbis_open_file_section(f, 1, &err, NULL, len) : stb_vorbis_open_file(f, 1, &err, NULL);
         if (v) {
             stb_vorbis_info inf = stb_vorbis_get_info(v);
             s->rate = inf.sample_rate; s->chans = 2;
             s->frames = stb_vorbis_stream_length_in_samples(v);
             stb_vorbis_close(v);
-            s->oggpath = strdup(hp);
+            s->oggpak = len != 0;
+            s->oggpath = strdup(s->oggpak ? path : (vfs_exists(path) ? vfs_host_path(path) : vfs_root_rpath(path)));
             goto loaded;
         }
         if (f && !v) fclose(f);

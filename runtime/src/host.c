@@ -173,8 +173,9 @@ static int pcall_tb(lua_State *L, int nargs, int nres)
     return r;
 }
 
-/* platform source patches (--srcpatch file.lua returning {{file=, old=, new=}, ...}): plain-text replacements applied
-   to game files as they load. Each old text must occur exactly once, else the patch is skipped with a warning. */
+/* platform source patches (--srcpatch file.lua returning {{file=, old=, new= [, all=true]}, ...}): plain-text
+   replacements applied to game files as they load. The old text must occur exactly once (every occurrence with
+   all=true), else the patch is skipped with a warning. */
 static char *apply_src_patches(lua_State *L, const char *name, char *src, size_t *n)
 {
     lua_getfield(L, LUA_REGISTRYINDEX, "src_patches");
@@ -194,15 +195,19 @@ static char *apply_src_patches(lua_State *L, const char *name, char *src, size_t
             size_t ol, nl;
             lua_getfield(L, -1, "old"); const char *old = lua_tolstring(L, -1, &ol);
             lua_getfield(L, -2, "new"); const char *nw = lua_tolstring(L, -1, &nl);
+            lua_getfield(L, -3, "all"); int every = lua_toboolean(L, -1); lua_pop(L, 1);
             char *at = old && ol ? strstr(src, old) : NULL;
-            if (!at || strstr(at + 1, old)) {
+            if (!at || (!every && strstr(at + 1, old))) {
                 fprintf(stderr, "[srcpatch] %s #%d: anchor %s, skipped\n", name, i, at ? "not unique" : "not found");
             } else if (nw) {
-                size_t pre = (size_t)(at - src), post = *n - pre - ol;
-                char *r = malloc(pre + nl + post + 1);
-                memcpy(r, src, pre); memcpy(r + pre, nw, nl); memcpy(r + pre + nl, at + ol, post);
-                r[pre + nl + post] = 0;
-                free(src); src = r; *n = pre + nl + post;
+                while (at) {
+                    size_t pre = (size_t)(at - src), post = *n - pre - ol;
+                    char *r = malloc(pre + nl + post + 1);
+                    memcpy(r, src, pre); memcpy(r + pre, nw, nl); memcpy(r + pre + nl, at + ol, post);
+                    r[pre + nl + post] = 0;
+                    free(src); src = r; *n = pre + nl + post;
+                    at = every ? strstr(src + pre + nl, old) : NULL;
+                }
             }
             lua_pop(L, 2);
         }
@@ -434,9 +439,11 @@ int host_init(int argc, char **argv)
     }
     lua_setglobal(L, "EXE_ARGS");
 
+    fprintf(stderr, "[perf] prelude done at %u ms\n", (unsigned)plat_ticks());
     lua_getglobal(L, "require");
     lua_pushstring(L, main_file);
     if (pcall_tb(L, 1, 0)) return -1;
+    fprintf(stderr, "[perf] main chunk done at %u ms\n", (unsigned)plat_ticks());
     for (int i = 0; i < npatch; i++) if (run_patch_file(L, patches[i])) return -1;
     return 0;
 }

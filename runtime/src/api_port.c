@@ -332,6 +332,52 @@ static int l_dre(lua_State *L)
     return 0;
 }
 
+/* toolkit.lua split(str, sep): pieces between occurrences of sep (plain), "" after a trailing sep; sep "" splits
+   into characters (plus a final ""). The Lua version re-copies the rest of the string per piece (quadratic on lang files). */
+static int l_split(lua_State *L)
+{
+    size_t n, sl;
+    const char *s = luaL_checklstring(L, 1, &n), *sep = luaL_checklstring(L, 2, &sl);
+    lua_newtable(L);
+    int k = 1;
+    size_t p = 0;
+    while (p < n) {
+        if (sl == 0) {
+            lua_pushlstring(L, s + p, 1); lua_rawseti(L, -2, k++);
+            if (++p >= n) { lua_pushliteral(L, ""); lua_rawseti(L, -2, k++); }
+            continue;
+        }
+        const char *hit = NULL;
+        for (size_t i = p; i + sl <= n; i++) if (s[i] == sep[0] && !memcmp(s + i, sep, sl)) { hit = s + i; break; }
+        if (!hit) { lua_pushlstring(L, s + p, n - p); lua_rawseti(L, -2, k++); break; }
+        lua_pushlstring(L, s + p, (size_t)(hit - (s + p)));
+        lua_rawseti(L, -2, k++);
+        p = (size_t)(hit - s) + sl;
+        if (p >= n) { lua_pushliteral(L, ""); lua_rawseti(L, -2, k++); }
+    }
+    return 1;
+}
+
+/* match(s, "(.+):(%d+):(.+)") (lang.lua, every line of a language file): k = longest prefix such that the rest is
+   ":" digits ":" something. Lua's backtracking matcher is quadratic per line on the PSP. */
+static int l_match_kdp(lua_State *L)
+{
+    size_t n;
+    const char *s = luaL_checklstring(L, 1, &n);
+    for (size_t i = n; i-- > 1;) {           /* i = position of the first ':' (k = s[0..i-1], nonempty) */
+        if (s[i] != ':') continue;
+        size_t d = i + 1;
+        while (d < n && s[d] >= '0' && s[d] <= '9') d++;
+        if (d == i + 1 || d >= n || s[d] != ':' || d + 1 >= n) continue;
+        lua_pushlstring(L, s, i);
+        lua_pushlstring(L, s + i + 1, d - i - 1);
+        lua_pushlstring(L, s + d + 1, n - d - 1);
+        return 3;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
 uint64_t plat_ticks_us(void);
 static int l_psp_us(lua_State *L) { lua_pushnumber(L, (lua_Number)plat_ticks_us()); return 1; }
 
@@ -351,7 +397,8 @@ void api_port_register(lua_State *L)
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
                                    {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
-                                   {"psp_us", l_psp_us}, {"psp_track", l_psp_track}, {NULL, NULL}};
+                                   {"psp_us", l_psp_us}, {"psp_track", l_psp_track}, {"psp_split", l_split},
+                                   {"psp_match_kdp", l_match_kdp}, {NULL, NULL}};
     (void)L;
     host_register(fns);
 }

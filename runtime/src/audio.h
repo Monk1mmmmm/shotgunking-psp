@@ -14,7 +14,8 @@ typedef struct Sample {
     uint8_t vol;             /* per-sample 0..128 */
     int16_t *pcm;            /* in-memory PCM (wav), or NULL */
     uint8_t *ogg; size_t ogglen;  /* compressed in memory, decoded per voice (unused when streamed from a file) */
-    char *oggpath;           /* host path: OGG streamed from disk per voice */
+    char *oggpath;           /* OGG streamed from disk per voice: archive name if oggpak, else host path */
+    int oggpak;
     uint8_t *adpcm; size_t adpcmlen; /* IMA ADPCM WAV blocks, decoded per voice */
     uint32_t balign, spb;    /* ADPCM block bytes / samples per block (mono) */
     uint32_t step;           /* 16.16 = 65536*rate/out_rate */

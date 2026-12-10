@@ -138,6 +138,7 @@ function psp_tween(e)
     if f then e.twf = nil f() end
   end
 end
+if psp_all and all == psp_all and split then split = psp_split end
 if psp_all and all == psp_all and upe and dre then
   upe, dre = psp_entity_fns()
   -- entities track their "c_*" counters (see psp_counters): only mke() entities, the ones upe() walks

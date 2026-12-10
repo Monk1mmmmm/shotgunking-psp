@@ -11,6 +11,8 @@
 
 #ifdef __PSP__
 #include <pspkernel.h>
+#include <malloc.h>
+#include <pspsysmem.h>
 #include <sys/stat.h>
 #include "vfs.h"
 PSP_MODULE_INFO("ShotgunKing", 0, 1, 0);
@@ -73,6 +75,8 @@ int main(int argc, char **argv)
     audio_init(48000);
 #endif
     if (host_init(argc, argv)) { plat_fatal("boot failed (see stderr)"); return 1; }
+    fprintf(stderr, "[perf] host_init done at %u ms\n", (unsigned)plat_ticks());
+    if (prof_from == 0) host_prof_start();   /* --luaprof 0: include _init */
     if (host_call_global("_init")) return 1;
     fprintf(stderr, "[perf] boot done at %u ms\n", (unsigned)plat_ticks());
     if (gc_pause) lua_gc(G_L, LUA_GCSETPAUSE, gc_pause);
@@ -85,7 +89,7 @@ int main(int argc, char **argv)
     double due = plat_ticks();
     for (int f = 0; frames < 0 || f < frames; f++) {
         if (plat_should_quit()) break;
-        if (f == prof_from) host_prof_start();
+        if (f == prof_from && f) host_prof_start();
         uint32_t t0 = plat_ticks();
         plat_poll();
         input_frame_update();
@@ -113,6 +117,11 @@ int main(int argc, char **argv)
                     f + 1, pu / (double)(f + 1 - last_rep), pd / (double)(ndraw ? ndraw : 1), pp / (double)(ndraw ? ndraw : 1), ndraw, f + 1 - last_rep,
                     (unsigned)pmax, lua_gc(G_L, LUA_GCCOUNT, 0));
             host_api_report(f + 1 - last_rep);
+#ifdef __PSP__
+            struct mallinfo mi = mallinfo();
+            fprintf(stderr, "[perf] heap in use %.1f MB (arena %.1f MB), kernel free %.1f MB\n", mi.uordblks / 1048576.0,
+                    mi.arena / 1048576.0, sceKernelTotalFreeMemSize() / 1048576.0);
+#endif
             pu = pd = pp = pmax = 0; ndraw = 0; last_rep = f + 1;
         }
         time_turnover();
