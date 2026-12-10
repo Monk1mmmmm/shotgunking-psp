@@ -280,6 +280,40 @@ return {
   { file = "code/grid.lua",
     old = '\t-- LOG DANGERS\n\tgrid.dangers={}\n\tfor sq in all(squares) do\n\t\tgrid.dangers[sq]=sq.dan\n\tend\n\t\n\t-- END\n\tfor sq in all(squares) do sq.p=sq.op end\n',
     new = '' },
+  -- turn start: init_cards_hint built every card's hint text (get_desc, ~30% of the enemy-turn hitch) for hint
+  -- buttons that show it only when the cursor rests on a card; mk_hint_but takes a function, so build it then.
+  -- (Behaviour change, minor: the text reflects the card's state when shown, not at the start of the turn.)
+  { file = "code.lua",
+    old = '\t\tlocal desc=get_desc(ca)\n\t\tdesc=get_lang(ca.id).."|"..desc\n\t\tlocal c=mk_hint_but(sl.x,sl.y,PSP and 12 or 24,PSP and 16 or 32,desc,{4,3})\n',
+    new = '\t\tlocal c=mk_hint_but(sl.x,sl.y,PSP and 12 or 24,PSP and 16 or 32,function() return get_lang(ca.id).."|"..get_desc(ca) end,{4,3})\n' },
+  -- aiming: the HUD's piece panel (the piece under the cursor, with its move map) ran in all five HUD passes;
+  -- only the info-panel pass shows it (the others move the panel off screen), so the others skip it
+  { file = "code.lua",
+    old = '\t\tlocal gy=28\n\t\tif rov then\n',
+    new = '\t\tlocal gy=28\n\t\tif rov and not psp_norov then\n' },
+  -- aiming: the crosshair dots and arcs called get_spread() per dot (~50 a frame); it cannot change within the draw
+  { file = "code.lua",
+    old = '\tlocal fra=get_firerange()\n\n\t--\tclip(board_x,board_y,8*SQ,8*SQ) --not on console\n',
+    new = '\tlocal fra=get_firerange()\n\tlocal psp_csp=get_spread()/720\n\n\t--\tclip(board_x,board_y,8*SQ,8*SQ) --not on console\n' },
+  { file = "code.lua", all = true,
+    old = 'hero.an+(get_spread()/720)*',
+    new = 'hero.an+psp_csp*' },
+  -- the AI sorts its candidate moves by score with custom_sort, an insertion sort that calls the key function twice
+  -- per comparison; psp_ksort (psp.lua) computes each key once and makes the same swaps (the key is -gr.score)
+  { file = "code.lua", all = true,
+    old = 'custom_sort(grids,f)',
+    new = 'psp_ksort(grids,f)' },
+  -- shot frames: each pellet tests 36 points a frame through get_square_at, and allocates its corner list each time
+  { file = "code.lua",
+    old = 'function get_square_at(x,y)\n',
+    new = 'function get_square_at(x,y)\n\tlocal psp_r=psp_gsa(x,y) if psp_r~=false then return psp_r end\n' },
+  { file = "code.lua",
+    old = '\t\tlocal dirs={0,0,1,0,1,1,0,1}\n\t\tlocal steps=8\n',
+    new = '\t\tlocal dirs=PSP_BDIRS\n\t\tlocal steps=8\n' },
+  -- shot frames: every pellet trail sets and resets a light blend (blend_light) three times a frame
+  { file = "code.lua",
+    old = 'function blend_light(src,inc)\n',
+    new = 'function blend_light(src,inc)\n\tif psp_blend_light(src,inc) then return end\n' },
   -- draw_game depth lists: one native pass into 16 kept lists instead of 16 new tables and ~200 add() calls
   { file = "code.lua",
     old = '\tlocal a={}\n\tfor i=0,15 do add(a,{}) end\n\tfor e in all(ents) do \n\t\tadd(a[e.dp+1],e) \n\tend\t\n',

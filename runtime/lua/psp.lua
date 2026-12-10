@@ -14,6 +14,22 @@ local OFF = -1000            -- coordinate that puts a HUD group off screen
 -- The board screen is laid out for 240x136 at 2x (below). Every other screen (title, menus, codex, credits,
 -- achievements, charnier hub) keeps its original 320x180 layout, also drawn at 2x; the display shows a 480x272
 -- window of it that follows the gamepad's virtual cursor (mx,my), the point the game moves to the selected item.
+PSP_BDIRS = {0,0,1,0,1,1,0,1}   -- the bullet hit test's corner offsets (read only)
+
+-- custom_sort (toolkit) with each key computed once: same comparisons, same swaps, for a pure key function
+function psp_ksort(a, f)
+  local n, k = #a, {}
+  for i = 1, n do k[i] = f(a[i]) end
+  for i = 1, n do
+    local j = i
+    while j > 1 and k[j - 1] > k[j] do
+      a[j], a[j - 1] = a[j - 1], a[j]
+      k[j], k[j - 1] = k[j - 1], k[j]
+      j = j - 1
+    end
+  end
+end
+
 local function psp_set_view(w, h)
   if MCW == w and MCH == h then return end
   MCW, MCH = w, h
@@ -245,12 +261,14 @@ end
 local function hud_pass(f, bx, by, gx, gy, mcw, cx, cy, cw, ch, lite)
   local sbx, sby, sgx, sgy, smcw = board.x, board.y, board_x, board_y, MCW
   board.x, board.y, board_x, board_y, MCW = bx, by, gx, gy, mcw
+  psp_norov = gx == OFF   -- the piece panel (rov) sits at board_x: off screen in this pass
   local nsg = mode.no_shotgun
   if lite then mode.no_shotgun = true end
   clip(cx, cy, cw, ch)
   f()
   clip()
   mode.no_shotgun = nsg
+  psp_norov = nil
   board.x, board.y, board_x, board_y, MCW = sbx, sby, sgx, sgy, smcw
 end
 

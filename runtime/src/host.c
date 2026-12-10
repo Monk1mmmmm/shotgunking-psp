@@ -499,7 +499,8 @@ void host_prof_report(void)
 }
 /* per-frame spikes (with --luaprof): frames whose Lua sample count is over SUGAR_SPIKE print their top functions */
 static unsigned g_fr_self[PROF_MAX], g_fr_incl[PROF_MAX], g_fr_samples;
-int g_spike_thr = -1;   /* --spike N (PSP args.txt) or SUGAR_SPIKE */
+int g_spike_thr = -1, g_spike_top = -1;   /* --spiketop N: functions listed per heavy frame */
+int g_spike_thr_unused;   /* --spike N (PSP args.txt) or SUGAR_SPIKE */
 void host_prof_frame(int f)
 {
     int thr = g_spike_thr;
@@ -510,8 +511,8 @@ void host_prof_frame(int f)
         fprintf(stderr, "[spike] frame %d: %u samples\n", f, n);
         static unsigned d[PROF_MAX];
         for (int i = 0; i < g_nprof; i++) d[i] = g_prof[i].incl - g_fr_incl[i];
-        static int top = -1;
-        if (top < 0) { const char *e = getenv("SUGAR_SPIKE_TOP"); top = e ? atoi(e) : 14; }
+        int top = g_spike_top;
+        if (top < 0) { const char *e = getenv("SUGAR_SPIKE_TOP"); top = g_spike_top = e ? atoi(e) : 14; }
         for (int k = 0; k < top; k++) {
             int bi = -1;
             for (int i = 0; i < g_nprof; i++) if (d[i] && (bi < 0 || d[i] > d[bi])) bi = i;
@@ -578,7 +579,7 @@ int host_init(int argc, char **argv)
 
     if (run_prelude_dir(L, prelude, nargs_start, argc, argv)) return -1;
     /* PSP: native versions of the prelude's list helpers (same semantics, no VM work per element) */
-    if (srcpatch && !nofast && luaL_dostring(L, "all=psp_all foreach=psp_foreach add=psp_add del=psp_del")) {
+    if (srcpatch && !nofast && luaL_dostring(L, "all=psp_all foreach=psp_foreach add=psp_add del=psp_del min=psp_min max=psp_max mid=psp_mid")) {
         fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
         lua_pop(L, 1);
     }

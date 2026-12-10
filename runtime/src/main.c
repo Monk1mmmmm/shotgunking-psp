@@ -23,7 +23,7 @@ PSP_HEAP_THRESHOLD_SIZE_KB(2048);  /* kept out of the heap for the kernel (threa
 #define PSP_SAVE_DIR "ms0:/PSP/SAVEDATA/SHOTGUNKING"
 #endif
 
-static int g_perf, prof_from = -1, g_skip, g_nskip, gc_pause, gc_stepmul;
+static int g_perf, g_slowms = 40, prof_from = -1, g_skip, g_nskip, gc_pause, gc_stepmul;
 
 int main(int argc, char **argv)
 {
@@ -67,7 +67,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--pad")) plat_headless_pad(1);
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) plat_headless_press(argv[++i]);
         else if (!strcmp(argv[i], "--perf")) g_perf = 1;
+        else if (!strcmp(argv[i], "--slowms") && i + 1 < argc) g_slowms = atoi(argv[++i]);   /* slow update/draw lines from N ms */
         else if (!strcmp(argv[i], "--spike") && i + 1 < argc) { extern int g_spike_thr; g_spike_thr = atoi(argv[++i]); }
+        else if (!strcmp(argv[i], "--spiketop") && i + 1 < argc) { extern int g_spike_top; g_spike_top = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--virtclock")) { extern int g_virtclock; g_virtclock = 1; }
         else if (!strcmp(argv[i], "--nogpu")) plat_gpu(0);
         else if (!strcmp(argv[i], "--gpu")) plat_gpu(1);
@@ -118,7 +120,7 @@ int main(int argc, char **argv)
         int ukb0 = g_perf ? lua_gc(G_L, LUA_GCCOUNT, 0) : 0;
         if (host_call_global("_update")) { plat_fatal("Lua error in _update (see stderr)"); return 1; }
         uint32_t t1 = plat_ticks();
-        if (g_perf && t1 - t0 > 40) fprintf(stderr, "[perf] slow update f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t1 - t0), ukb0, lua_gc(G_L, LUA_GCCOUNT, 0));
+        if (g_perf && t1 - t0 > (uint32_t)g_slowms) fprintf(stderr, "[perf] slow update f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t1 - t0), ukb0, lua_gc(G_L, LUA_GCCOUNT, 0));
         if (t1 - t0 > umax) umax = t1 - t0;
         uint32_t lim = time_limit_ms();
         due += lim;
@@ -135,7 +137,7 @@ int main(int argc, char **argv)
         int kb0 = g_perf ? lua_gc(G_L, LUA_GCCOUNT, 0) : 0;
         if (host_call_global("_draw")) { plat_fatal("Lua error in _draw (see stderr)"); return 1; }
         uint32_t t2 = plat_ticks();
-        if (g_perf && t2 - t1 > 40) fprintf(stderr, "[perf] slow draw f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t2 - t1), kb0, lua_gc(G_L, LUA_GCCOUNT, 0));
+        if (g_perf && t2 - t1 > (uint32_t)g_slowms) fprintf(stderr, "[perf] slow draw f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t2 - t1), kb0, lua_gc(G_L, LUA_GCCOUNT, 0));
         if (g_trace_left > 0) host_trace("f%d present", f);
         win_present();
         uint32_t t3 = plat_ticks();

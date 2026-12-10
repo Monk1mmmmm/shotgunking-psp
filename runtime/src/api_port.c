@@ -832,6 +832,7 @@ static int l_psp_get_range(lua_State *L)
 
 
 /* ---- score_grid's passes over all squares (the AI scores every candidate move with it) ----
+   (grid.dangers is not filled: see below)
    psp_sg_begin(squares): sq.op=sq.p, sq.dan=0 for every square (the Lua does the two in separate passes, around
    placing grid.pos, which touches only sq.p). psp_sg_end(grid, squares, scan, trg, ai_lvl, score): the danger scan
    (adding to score in the same order), grid.dangers, and sq.p=sq.op; returns the new score. Writes go through
@@ -921,18 +922,12 @@ static int l_psp_sg_end(lua_State *L)
             }
         }
     }
-    /* grid.dangers = {} ; dangers[sq] = sq.dan */
-    lua_newtable(L);                                   /* slot 7 */
+    /* grid.dangers: nothing reads it (the game's only reader is commented-out debug drawing), so instead of a new
+       64-entry table per scored move it gets one shared empty table, kept in the registry */
+    lua_getfield(L, LUA_REGISTRYINDEX, "psp_sg_dangers");
+    if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_newtable(L); lua_pushvalue(L, -1); lua_setfield(L, LUA_REGISTRYINDEX, "psp_sg_dangers"); }
     TValue dt; setobj(L, &dt, L->top - 1);
     sg_set(L, L->ci->func + 1, SG_DANGERS, &dt);
-    for (int i = 1;; i++) {
-        const TValue *sq = luaH_getint(sqs, i), *v;
-        if (ttisnil(sq)) break;
-        SG_GET(v, sq, SG_DAN);
-        setobj2s(L, L->top, sq); api_incr_top(L);
-        setobj2s(L, L->top, v); api_incr_top(L);
-        lua_rawset(L, 7);
-    }
     for (int i = 1;; i++) {
         const TValue *sq = luaH_getint(sqs, i), *v;
         if (ttisnil(sq)) break;
@@ -940,6 +935,143 @@ static int l_psp_sg_end(lua_State *L)
         sg_set(L, sq, SG_P, v);
     }
     lua_pushnumber(L, score);
+    return 1;
+}
+
+
+/* the prelude's min / max / mid: every argument through tonumber(x) or 0; min and max stop at the first nil or
+   false argument after the first (their recursion tests `if b`) */
+static lua_Number mm_num(lua_State *L, int i)
+{
+    int isnum;
+    lua_Number n = lua_tonumberx(L, i, &isnum);
+    return isnum ? n : 0;
+}
+static int mm_fold(lua_State *L, int mx)
+{
+    int top = lua_gettop(L);
+    lua_Number a = mm_num(L, 1);
+    for (int i = 2; i <= top; i++) {
+        if (!lua_toboolean(L, i)) break;
+        lua_Number b = mm_num(L, i);
+        if (mx ? b > a : b < a) a = b;
+    }
+    lua_pushnumber(L, a);
+    return 1;
+}
+static int l_psp_min(lua_State *L) { return mm_fold(L, 0); }
+static int l_psp_max(lua_State *L) { return mm_fold(L, 1); }
+static int l_psp_mid(lua_State *L)
+{
+    lua_Number a = mm_num(L, 1), b = mm_num(L, 2), c = mm_num(L, 3), r;
+    if (b <= c) r = a <= b ? b : (a <= c ? a : c);
+    else r = a <= c ? c : (a <= b ? a : b);
+    lua_pushnumber(L, r);
+    return 1;
+}
+
+
+/* psp_gsa(x, y): the game's get_square_at -- gsq(flr((x-board.x)/SQ), flr((y-board.y)/SQ)) -- for the shot's hit
+   test (36 calls per pellet per frame). Returns false (the Lua then runs) when a global is not a plain number. */
+enum { GA_BOARD, GA_X, GA_Y, GA_SQ, GA_XMAX, GA_YMAX, GA_SQUARES, GA_N };
+static const char *const GA_NAMES[GA_N] = {"board", "x", "y", "SQ", "xmax", "ymax", "squares"};
+static TString *ga_k[GA_N];
+static int l_psp_gsa(lua_State *L)
+{
+    if (!ga_k[0]) {
+        lua_createtable(L, GA_N, 0);
+        for (int k = 0; k < GA_N; k++) { lua_pushstring(L, GA_NAMES[k]); ga_k[k] = rawtsvalue(L->top - 1); lua_rawseti(L, -2, k + 1); }
+        luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    const TValue *gt = luaH_getint(hvalue(&G(L)->l_registry), LUA_RIDX_GLOBALS);
+    const TValue *x = L->ci->func + 1, *y = L->ci->func + 2;
+    if (lua_gettop(L) < 2 || !ttisnumber(x) || !ttisnumber(y) || !ttistable(gt)) { lua_pushboolean(L, 0); return 1; }
+    Table *g = hvalue(gt);
+    const TValue *bd = luaH_getstr(g, ga_k[GA_BOARD]), *sq = luaH_getstr(g, ga_k[GA_SQ]);
+    const TValue *xm = luaH_getstr(g, ga_k[GA_XMAX]), *ym = luaH_getstr(g, ga_k[GA_YMAX]), *sqs = luaH_getstr(g, ga_k[GA_SQUARES]);
+    if (!ttistable(bd) || hvalue(bd)->metatable || !ttisnumber(sq) || !ttisnumber(xm) || !ttisnumber(ym)) { lua_pushboolean(L, 0); return 1; }
+    const TValue *bx = luaH_getstr(hvalue(bd), ga_k[GA_X]), *by = luaH_getstr(hvalue(bd), ga_k[GA_Y]);
+    if (!ttisnumber(bx) || !ttisnumber(by)) { lua_pushboolean(L, 0); return 1; }
+    lua_Number s = nvalue(sq);
+    lua_Number px = l_mathop(floor)((nvalue(x) - nvalue(bx)) / s), py = l_mathop(floor)((nvalue(y) - nvalue(by)) / s);
+    if (px >= 0 && px < nvalue(xm) && py >= 0 && py < nvalue(ym)) {
+        if (!ttistable(sqs) || hvalue(sqs)->metatable) { lua_pushboolean(L, 0); return 1; }
+        lua_Number k = 1 + px * nvalue(ym) + py;
+        TValue kv; setnvalue(&kv, k);
+        setobj2s(L, L->top, luaH_get(hvalue(sqs), &kv)); api_incr_top(L);
+        return 1;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+
+/* psp_blend_light(src, inc): the game's blend_light -- blend(src, dst, bright(dst, inc)) for dst 0..CLM-1, src
+   remembered in the global list `blended`; with no src every remembered colour is reset (blend(s, dst, s)).
+   bright(k, n) = sget(16+k, mid(1, 4+n, 8)). Pellet trails call it three times each per frame. Returns false (the
+   Lua then runs) when a global is not what the Lua would find. */
+enum { BL_BLENDED, BL_CLM, BL_N };
+static TString *bl_k[BL_N];
+static void bl_blend(int a, int b, int c)       /* api_gfx.c l_blend */
+{
+    a &= 255; b &= 255; c &= 255;
+    uint8_t *e = &ST->blend[(b << 8) | a];
+    ST->blend_nonid += (c != a) - (*e != a);
+    *e = (uint8_t)c;
+    ST->blend_identity = ST->blend_nonid == 0;
+}
+static int l_psp_blend_light(lua_State *L)
+{
+    if (!bl_k[0]) {
+        static const char *const n[BL_N] = {"blended", "CLM"};
+        lua_createtable(L, BL_N, 0);
+        for (int k = 0; k < BL_N; k++) { lua_pushstring(L, n[k]); bl_k[k] = rawtsvalue(L->top - 1); lua_rawseti(L, -2, k + 1); }
+        luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    lua_settop(L, 2);
+    const TValue *gt = luaH_getint(hvalue(&G(L)->l_registry), LUA_RIDX_GLOBALS);
+    if (!ttistable(gt)) { lua_pushboolean(L, 0); return 1; }
+    const TValue *bl = luaH_getstr(hvalue(gt), bl_k[BL_BLENDED]), *clm = luaH_getstr(hvalue(gt), bl_k[BL_CLM]);
+    if (!ttistable(bl) || hvalue(bl)->metatable || !ttisnumber(clm)) { lua_pushboolean(L, 0); return 1; }
+    Table *b = hvalue(bl);
+    lua_Number cm = nvalue(clm);
+    int nb = (int)luaH_getn(b);
+    if (lua_isnil(L, 1) || !lua_toboolean(L, 1)) {
+        for (int i = 1; i <= nb; i++) {
+            const TValue *s = luaH_getint(b, i);
+            if (!ttisnumber(s)) { lua_pushboolean(L, 0); return 1; }   /* (checked before any change) */
+        }
+        for (int i = 1; i <= nb; i++) {
+            int s = (int)l_mathop(floor)(nvalue(luaH_getint(b, i)));
+            for (lua_Number d = 0; d <= cm - 1; d++) bl_blend(s, (int)d, s);
+        }
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    if (!lua_isnumber(L, 1) || lua_type(L, 1) != LUA_TNUMBER || lua_type(L, 2) != LUA_TNUMBER) { lua_pushboolean(L, 0); return 1; }
+    lua_Number src = lua_tonumber(L, 1), inc = lua_tonumber(L, 2);
+    int found = 0;
+    for (int i = 1; i <= nb && !found; i++) {
+        const TValue *c = luaH_getint(b, i);
+        if (ttisnumber(c) && nvalue(c) == src) found = 1;
+    }
+    if (!found) {                                     /* uadd(blended, src) */
+        setobj2s(L, L->top, bl); api_incr_top(L);
+        lua_pushvalue(L, 1);
+        lua_rawseti(L, -2, nb + 1);
+        lua_pop(L, 1);
+    }
+    /* mid(1, 4+inc, 8) */
+    lua_Number m = 4 + inc, y = m <= 8 ? (1 <= m ? m : 1) : 8;
+    Surface *sh = ST->sheet;
+    unsigned yy = (unsigned)(int)l_mathop(floor)(y);
+    int s = (int)l_mathop(floor)(src);
+    for (lua_Number d = 0; d <= cm - 1; d++) {
+        unsigned xx = (unsigned)(16 + (int)d);
+        int c = (sh && xx < (unsigned)sh->w && yy < (unsigned)sh->h) ? sh->px[yy * sh->w + xx] : 0;
+        bl_blend(s, (int)d, c);
+    }
+    lua_pushboolean(L, 1);
     return 1;
 }
 
@@ -1290,7 +1422,7 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_gsa", l_psp_gsa}, {"psp_blend_light", l_psp_blend_light}, {"psp_min", l_psp_min}, {"psp_max", l_psp_max}, {"psp_mid", l_psp_mid}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
                                    {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};
