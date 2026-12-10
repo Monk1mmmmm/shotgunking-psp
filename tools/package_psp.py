@@ -9,7 +9,7 @@ Output: <out>/PSP/GAME/SHOTGUNKING/  -> copy the PSP folder to the memory stick 
     extracted/data.pak        the archive in one file (runtime/src/vfs.c): sfx as IMA-ADPCM WAV (4x smaller, decoded
                               while mixing), music re-encoded to <music-rate> Hz vorbis (streamed from the stick)
     extracted/exe_lua, extracted/builtin_fonts, runtime/lua/psp*.lua, lang/
-CJK TTF fonts (indienovaBC, Galmuri11, LanaPixel: ~15 MB) are left out unless --cjk; the PSP language menu then
+CJK TTF fonts (indienovaBC, Galmuri11: ~13.7 MB) are left out unless --cjk; the PSP language menu then
 hides the languages that need them (runtime/lua/psp.lua reads extracted/data/psp_fonts.txt).
 """
 import argparse
@@ -25,7 +25,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import prepare_game  # noqa: E402
 
-CJK_FONTS = {"indienovaBC.ttf", "Galmuri11.ttf", "LanaPixel.ttf"}
+CJK_FONTS = {"indienovaBC.ttf", "Galmuri11.ttf"}
 
 
 def ffmpeg(args):
@@ -90,7 +90,7 @@ def main():
     ap.add_argument("--game", default=os.path.join(ROOT, "game"))
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "psp_game"))
     ap.add_argument("--eboot", default=os.path.join(ROOT, "build", "psp", "EBOOT.PBP"))
-    ap.add_argument("--cjk", action="store_true", help="include the CJK fonts (+15 MB, more RAM when used)")
+    ap.add_argument("--cjk", action="store_true", help="include the CJK fonts (+13.7 MB, more RAM when used)")
     ap.add_argument("--music-rate", type=int, default=32000)
     ap.add_argument("--music-q", type=float, default=2)
     ap.add_argument("--no-convert", action="store_true", help="copy audio as is (quick test builds)")

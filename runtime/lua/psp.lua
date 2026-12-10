@@ -5,8 +5,100 @@
 local debug = ...   -- real debug lib, passed by the host (hidden from game code)
 PSP = true
 MCW, MCH = 240, 136
+IGNORE_MODS = true   -- no mod loading on the PSP (load_mods() checks it)
 
+_psp_lprint = lprint
 local OFF = -1000            -- coordinate that puts a HUD group off screen
+
+-- ---------------------------------------------------------------- screen views
+-- The board screen is laid out for 240x136 at 2x (below). Every other screen (title, menus, codex, credits,
+-- achievements, charnier hub) keeps its original 320x180 layout, also drawn at 2x; the display shows a 480x272
+-- window of it that follows the gamepad's virtual cursor (mx,my), the point the game moves to the selected item.
+local function psp_set_view(w, h)
+  if MCW == w and MCH == h then return end
+  MCW, MCH = w, h
+  psp_view(w, h)
+  newsrf("playground", w, h)
+end
+function psp_full_view() psp_set_view(320, 180) end
+function psp_board_view() psp_set_view(240, 136) end
+
+-- hint boxes (item descriptions) are kept in view with the cursor when both fit: remember their size
+local hint_w, hint_h = 0, 0
+local _show_hint = show_hint
+function show_hint(str, colors, pw, ...)
+  local r = { _show_hint(str, colors, pw, ...) }
+  -- same measure as show_hint: margins 4, text width pw-12
+  pw = pw or 98
+  local s = sbs(sbs(str, "|", "\n"), "%$", lang.degree_symbol)
+  local ph, l, n = -100, 0, 0
+  repeat
+    l = n + 1
+    n = find(s, "\n", l)
+    ph = pprint(sub(s, l, n and (n - 1)), 0, ph, pw - 12, 0, 0)
+  until not n
+  hint_w, hint_h = pw + 3, 8 + (ph - 1 + 100) + 3
+  return unpack(r)
+end
+local function span(a0, a1, view, size)   -- window start showing a0..a1 (else centred on a0..a1's middle)
+  local lo, hi = a1 - view, a0
+  local c = (a0 + a1) / 2 - view / 2
+  if lo <= hi then c = mid(lo, c, hi) end
+  return mid(0, c, size - view)
+end
+
+-- the analog nub (the game's right stick, unused in menus) also pans the view by hand until the cursor moves
+local pan_x, pan_y, pan_tx, pan_ty = 0, 0, 0, 0
+local man_mx, man_my
+local function stick(a, b) return btnv(b) - btnv(a) end   -- unknown button names read 0
+local function update_pan()
+  if MCW ~= 320 then pan_x, pan_y, pan_tx, pan_ty, man_mx = 0, 0, 0, 0, nil return end
+  local sx, sy = stick("rightStickX-", "rightStickX+"), stick("rightStickY-", "rightStickY+")
+  if abs(sx) > .3 or abs(sy) > .3 then
+    man_mx, man_my = mx, my
+    pan_tx = mid(0, pan_tx + sx * 4, MCW - 240)
+    pan_ty = mid(0, pan_ty + sy * 4, MCH - 136)
+  elseif man_mx and (mx ~= man_mx or my ~= man_my) then
+    man_mx = nil
+  end
+  if not man_mx and mx and my and mx >= 0 and my >= 0 then
+    local x0, x1, y0, y1 = mx - 12, mx + 12, my - 10, my + 10
+    local hb = hint_box
+    if hb and not hb.dead and hb.x then
+      local hx0, hx1 = min(x0, hb.x), max(x1, hb.x + hint_w)
+      local hy0, hy1 = min(y0, hb.y), max(y1, hb.y + hint_h)
+      if hx1 - hx0 <= 240 then x0, x1 = hx0, hx1 end
+      if hy1 - hy0 <= 136 then y0, y1 = hy0, hy1 end
+    end
+    pan_tx, pan_ty = span(x0, x1, 240, MCW), span(y0, y1, 136, MCH)
+  end
+  pan_x = pan_x + (pan_tx - pan_x) * .2
+  pan_y = pan_y + (pan_ty - pan_y) * .2
+  if abs(pan_tx - pan_x) < .5 then pan_x = pan_tx end
+  if abs(pan_ty - pan_y) < .5 then pan_y = pan_ty end
+  psp_pan(pan_x, pan_y)
+end
+local _psp_update = _update
+function _update(...)
+  update_pan()
+  return _psp_update(...)
+end
+
+local function full_view(f)
+  return function(...)
+    psp_full_view()
+    return f(...)
+  end
+end
+init_menu, init_credits, init_codex = full_view(init_menu), full_view(init_credits), full_view(init_codex)
+init_achievements, init_intro = full_view(init_achievements), full_view(init_intro)
+-- story vignettes: a 128x64 picture and a text column, laid out for 2x (psp_src.lua)
+local _init_vig = init_vig
+function init_vig(...)
+  psp_board_view()
+  return _init_vig(...)
+end
+if init_charnier then init_charnier = full_view(init_charnier) end
 
 -- ---------------------------------------------------------------- board position
 -- init_game/new_level compute board_y=(MCH-h)/2+4 = 8; use 4 so the board's bottom band stays visible
@@ -35,11 +127,20 @@ local function half_dr(f)
     psp_half()
   end
 end
+-- cards: native size only once they belong to a slot (e.sl); choice panels, show_card etc. stay at 2x
+local function card_dr(f)
+  return function(e, x, y, ...)
+    if not e.sl then return f(e, x, y, ...) end
+    psp_half(x, y)
+    f(e, x, y, ...)
+    psp_half()
+  end
+end
 
 local _new_card = new_card
 function new_card(...)
   local e = _new_card(...)
-  if e and e.dr then e.dr = half_dr(e.dr) end
+  if e and e.dr then e.dr = card_dr(e.dr) end
   return e
 end
 
@@ -56,22 +157,86 @@ local function hud_pass(f, bx, by, gx, gy, mcw, cx, cy, cw, ch)
   board.x, board.y, board_x, board_y, MCW = sbx, sby, sgx, sgy, smcw
 end
 
+-- footer text: one centred line at (212,120) in the 56-px right column (184..240) when it fits; else word-wrapped
+-- lines, bottom-aligned above the screen edge (widening over the board's edge if it would take over 3 lines)
+local function wrap_words(s, w)
+  local lines, cur = {}, nil
+  local i = 1
+  while i <= #s do
+    local j = find(s, " ", i, true) or #s + 1
+    local word = sub(s, i, j - 1)
+    i = j + 1
+    local try = cur and (cur .. " " .. word) or word
+    if cur and txtwidth(try) > w then add(lines, cur) cur = word else cur = try end
+  end
+  if cur then add(lines, cur) end
+  return lines
+end
+function footer_lprint(s, x, y, c, align, ...)
+  if align ~= 1 or type(s) ~= "string" or txtwidth(s) <= 54 then return _psp_lprint(s, x, y, c, align, ...) end
+  local cx, lines = 212, wrap_words(s, 54)
+  if #lines > 3 then cx, lines = 201, wrap_words(s, 76) end
+  local y0 = 135 - #lines * 7
+  for i = 1, #lines do _psp_lprint(lines[i], cx, y0 + (i - 1) * 7, c, 1, ...) end
+  return cx
+end
+
+-- get_disp_stats() during the stats passes: this pass's share of the list, from y 77 with 12-px rows
+-- get_disp_stats() inside the HUD passes: computed once per frame (it is costly: every stat getter runs);
+-- the stats passes get their share of the list from y 77 with 12-px rows, every other pass none
+psp_gds = get_disp_stats
+local NO_STATS = { part = 0 }
+function get_disp_stats()
+  local m = psp_stats
+  if not m then return psp_gds() end
+  if m.part == 0 then return {}, -500, 12 end
+  local a, r = m.a, {}
+  for i = (m.part == 2 and m.rows + 1 or 1), (m.part == 2 and #a or m.rows) do add(r, a[i]) end
+  return r, 77, 12
+end
 local function psp_inter(f)
   return function(...)
+    psp_stats = NO_STATS
     -- shells / shields / shotgun: left column, y 54..73
     hud_pass(f, 4, 76, OFF, OFF, 2000, 0, 52, 56, 24)
-    -- info panel / stats: left column from y 76 (panel x = board_x-27 = 16)
-    hud_pass(f, OFF, OFF, 43, 44, 2000, 0, 75, 56, 61)
+    -- info panel / stats: left column from y 76 (panel x = board_x-27). Shotgun stats: one column of up to 5
+    -- (centred, or at the left when the special-ability icon takes the right half), else two columns
+    local special = not rov and not mode.no_shotgun and stack and stack.special and stack.special ~= "none"
+    local a = (rov or mode.no_shotgun) and {} or psp_gds()
+    local n = #a
+    local two = n > 5
+    local rows = two and ceil(n / 2) or n
+    psp_stats = { part = 1, rows = rows, a = a }
+    if rov or not (two or special) then
+      hud_pass(f, OFF, OFF, 43, 44, 2000, 0, 75, 56, 61)
+    else
+      hud_pass(f, OFF, OFF, 30, 44, 2000, 0, 75, 28, 61)
+      if two then
+        psp_stats.part = 2
+        hud_pass(f, OFF, OFF, 57, 44, 2000, 28, 75, 28, 61)
+      end
+      if special then   -- draw_mode(): icon at (board_x-25, board_y+110), button below it
+        local y = two and 77 + rows * 12 or 80
+        psp_stats = NO_STATS
+        hud_pass(f, OFF, OFF, 59, y - 110, 2000, 28, y - 1, 28, 137 - y)
+      end
+    end
+    psp_stats = NO_STATS
     -- FLOOR: right column, y 106 (souls slots sit on the board's midline above it)
     hud_pass(f, OFF, OFF, OFF, 125, 424, 160, 104, 80, 10)
-    -- footer (turn / messages): right column, y 120 (long messages may run over the board edge)
-    hud_pass(f, OFF, OFF, OFF, -14, 424, 160, 118, 80, 12)
+    -- footer (turn / messages): right column from y 116; long messages are wrapped to the column
+    local lp = lprint
+    lprint = footer_lprint
+    hud_pass(f, OFF, OFF, OFF, -14, 424, 160, 114, 80, 22)
+    lprint = lp
+    psp_stats = nil
   end
 end
 
 -- ---------------------------------------------------------------- hook init_game / new_level
 local _init_game = init_game
 init_game = with_board_up(function(...)
+  psp_board_view()
   local m = mode
   local own = m and not m.get_slot_data
   if own then m.get_slot_data = psp_slot_data end
@@ -148,4 +313,40 @@ if psp_all and all == psp_all and upe and dre then
     psp_track(e)
     return e
   end
+end
+
+-- ---------------------------------------------------------------- options
+-- window/shader options mean nothing on the PSP (fixed 480x272 output, no CRT shader, no HD text overlay)
+local PSP_HIDDEN_OPTS = { fullscren = true, crt = true, ["HD text"] = true, rumble = true }
+local _open_menu = open_menu
+function open_menu(a, ...)
+  if a then
+    local r = {}
+    for id in all(a) do if not PSP_HIDDEN_OPTS[id] then add(r, id) end end
+    a = r
+  end
+  return _open_menu(a, ...)
+end
+
+-- ---------------------------------------------------------------- languages
+-- languages whose TTF font was left out of the PSP data (CJK fonts are opt-in: tools/package_psp.py --cjk)
+-- are hidden from the language option; a saved choice of one of them falls back to English
+local LANG_FONT = { japanese = "Galmuri11", korean = "Galmuri11", simplified_chinese = "indienovaBC",
+                    traditional_chinese = "indienovaBC", polish = "LanaPixel", russian = "LanaPixel",
+                    ukrainian = "LanaPixel", vietnamese = "Determination" }
+local psp_no_lang = {}
+for l, f in pairs(LANG_FONT) do
+  if not psp_has_file("assets/fonts/" .. f .. ".ttf") then psp_no_lang[l] = true end
+end
+if LANGUAGES then
+  for l in all({ unpack(LANGUAGES) }) do if psp_no_lang[l] then del(LANGUAGES, l) end end
+  for o in all(OPTIONS or {}) do if o.id == "lang" then o.opt = #LANGUAGES end end
+end
+local _load_lang = load_lang
+function load_lang(s, ...)
+  if psp_no_lang[s] then
+    s = "english"
+    if SET then SET.lang = s end
+  end
+  return _load_lang(s, ...)
 end

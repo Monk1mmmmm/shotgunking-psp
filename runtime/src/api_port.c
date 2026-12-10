@@ -1,5 +1,9 @@
 /* Port-only natives used by the platform patches (runtime/lua/psp*.lua) to replace hot game loops.
    Each one does exactly what the Lua it replaces does, in one call. */
+#include "vfs.h"
+#ifdef __PSP__
+#include <psputility.h>
+#endif
 #include "host.h"
 #include "gfx.h"
 #include <string.h>
@@ -392,13 +396,33 @@ static int l_psp_entity_fns(lua_State *L)
     return 2;
 }
 
+/* psp_has_file(name): a game data file exists (pack or data dir), e.g. an optional font */
+static int l_psp_has_file(lua_State *L) { lua_pushboolean(L, vfs_exists(luaL_checkstring(L, 1))); return 1; }
+
+#ifdef __PSP__
+/* syslang() -> lang, country from the PSP system language (the game maps SUPPORTED_LANG[lang]) */
+static int l_syslang(lua_State *L)
+{
+    static const char *codes[] = {"ja", "en", "fr", "es", "de", "it", "nl", "pt", "ru", "ko", "zh", "zh"};
+    int v = 1;
+    if (sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, &v) < 0 || v < 0 || v > 11) v = 1;
+    lua_pushstring(L, codes[v]);
+    if (v == 10) lua_pushstring(L, "TW"); else if (v == 11) lua_pushstring(L, "CN"); else lua_pushnil(L);
+    return 2;
+}
+#endif
+
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
                                    {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
                                    {"psp_us", l_psp_us}, {"psp_track", l_psp_track}, {"psp_split", l_split},
-                                   {"psp_match_kdp", l_match_kdp}, {NULL, NULL}};
+                                   {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};
     (void)L;
     host_register(fns);
+#ifdef __PSP__
+    static const luaL_Reg psp_fns[] = {{"syslang", l_syslang}, {NULL, NULL}};
+    host_register(psp_fns);
+#endif
 }

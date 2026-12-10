@@ -2,6 +2,7 @@
 #include "surf.h"
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 Surface *g_screen;
 static Window g_win;
@@ -21,6 +22,14 @@ void win_init(void)
 Window *win_get(void) { return &g_win; }
 Surface *win_screen(void) { return g_screen; }
 
+/* PSP: only the board-sized screen (240x136) is kept as a 2x buffer; any other screen size (title, menus,
+   codex: 320x180, intro: 480x272) is drawn natively and shown 1:1, centred */
+int WIN_HIRES_BIG = 1;   /* 320x180 screens: 2x buffer shown through a panned 480x272 window (else 1x, centred) */
+static int wants_hires(int w, int h)
+{
+    return GFX_HIRES && ((w == 240 && h == 136) || (WIN_HIRES_BIG && 2 * w <= 1024 && 2 * h <= 512 && w * h > 240 * 136));
+}
+
 int win_create(const char *title, int w, int h, double scale)
 {
     char nm[160];
@@ -29,7 +38,7 @@ int win_create(const char *title, int w, int h, double scale)
     Surface *s = surf_create(nm, w, h);
     if (!s) return 0;
     s->protect = 1;
-    if (GFX_HIRES) surf_enable_hires(s);
+    if (wants_hires(w, h)) surf_enable_hires(s);
     g_win.screen = g_screen = s;
     g_win.scale = scale;
     g_win.win_w = (int)(w * scale);
@@ -52,8 +61,43 @@ void win_resize_screen(int w, int h)
     old->px = n->px; old->w = w; old->h = h;
     n->px = t;
     surf_free(n);
-    if (old->hpx) surf_enable_hires(old);
-    if (ST->target == old) gfx_set_target(old);
+    if (wants_hires(w, h)) surf_enable_hires(old);
+    else if (old->hpx) { free(old->hpx); old->hpx = NULL; old->hw = old->hh = 0; }
+    if (ST->target == old) { gfx_half(0, 0, 0); gfx_set_target(old); }
+}
+
+void win_set_view(int w, int h)
+{
+    win_resize_screen(w, h);
+    Surface *o = g_win.overlay;
+    if (o && (o->w != 2 * w || o->h != 2 * h)) {
+        Surface *n = surf_new(2 * w, 2 * h);   /* aligned buffer; swap it in so the overlay keeps its identity */
+        uint8_t *t = o->px;
+        o->px = n->px; o->w = n->w; o->h = n->h;
+        n->px = t; surf_free(n);
+        memset(o->px, g_win.overlay_key, (size_t)o->w * o->h);
+    }
+    g_win.pan_x = g_win.pan_y = 0;
+}
+
+int win_pan_window(uint8_t *dst, uint8_t *odst)
+{
+    Surface *s = g_win.screen, *o = g_win.overlay;
+    if (!s->hpx || (s->hw <= 480 && s->hh <= 272)) return 0;
+    int px = g_win.pan_x, py = g_win.pan_y;
+    if (px > s->hw - 480) px = s->hw - 480;
+    if (py > s->hh - 272) py = s->hh - 272;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    for (int y = 0; y < 272; y++) memcpy(dst + (size_t)y * 512, s->hpx + (size_t)(y + py) * s->hw + px, 480);
+    if (odst && o) {
+        int ok = o->w == s->hw && o->h == s->hh;
+        for (int y = 0; y < 272; y++) {
+            if (ok) memcpy(odst + (size_t)y * 512, o->px + (size_t)(y + py) * o->w + px, 480);
+            else memset(odst + (size_t)y * 512, g_win.overlay_key, 480);
+        }
+    }
+    return 1;
 }
 
 /* ---- PSP presentation: 480x272, game image sharp-bilinear (2x nearest -> bilinear 0.75), overlay 1:1 ---- */
@@ -84,7 +128,20 @@ static void compose_psp(uint8_t *rgb)
     uint32_t lut[256];
     for (int i = 0; i < 256; i++) lut[i] = PAL_RGB[DISP_PAL[i]];
     memset(rgb, 0, (size_t)PSP_W * PSP_H * 3);
-    if (s->hpx && s->hw == W) {          /* hi-res render path: already 480x270 */
+    if (s->hpx && (s->hw > PSP_W || s->hh > PSP_H)) {   /* 2x buffer larger than the screen: panned window */
+        static uint8_t win[512 * PSP_H], owin[512 * PSP_H];
+        win_pan_window(win, o ? owin : NULL);
+        for (int y = 0; y < PSP_H; y++) {
+            uint8_t *p = rgb + (size_t)y * PSP_W * 3;
+            for (int x = 0; x < PSP_W; x++, p += 3) {
+                uint8_t c = win[y * 512 + x];
+                if (o && owin[y * 512 + x] != g_win.overlay_key) c = owin[y * 512 + x];
+                uint32_t v = lut[c];
+                p[0] = (uint8_t)(v >> 16); p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)v;
+            }
+        }
+        H = 0;
+    } else if (s->hpx && s->hw == W) {          /* hi-res render path: already 480x270 */
         H = s->hh; oy0 = (PSP_H - H) / 2;
         for (int y = 0; y < H; y++) {
             const uint8_t *srow = s->hpx + (size_t)y * s->hw;
@@ -98,6 +155,22 @@ static void compose_psp(uint8_t *rgb)
             }
         }
         H = 0;   /* skip the scaler below */
+    } else if (GFX_HIRES && !s->hpx && s->w <= PSP_W && s->h <= PSP_H) {   /* native screen, 1:1 centred */
+        int ox = (PSP_W - s->w) / 2, oy = (PSP_H - s->h) / 2;
+        uint32_t bg = g_win.bgcol >= 0 ? lut[g_win.bgcol & 255] : 0;
+        for (int i = 0; i < PSP_W * PSP_H; i++) { rgb[3 * i] = (uint8_t)(bg >> 16); rgb[3 * i + 1] = (uint8_t)(bg >> 8); rgb[3 * i + 2] = (uint8_t)bg; }
+        for (int y = 0; y < s->h; y++) {
+            const uint8_t *srow = s->px + (size_t)y * s->w;
+            const uint8_t *orow = o ? o->px + (size_t)(y * o->h / s->h) * o->w : NULL;
+            uint8_t *p = rgb + ((size_t)(y + oy) * PSP_W + ox) * 3;
+            for (int x = 0; x < s->w; x++, p += 3) {
+                uint8_t c = srow[x];
+                if (orow) { uint8_t oc = orow[x * o->w / s->w]; if (oc != g_win.overlay_key) c = oc; }
+                uint32_t v = lut[c];
+                p[0] = (uint8_t)(v >> 16); p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)v;
+            }
+        }
+        H = 0;
     }
     for (int y = 0; y < H; y++) {
         const uint8_t *r0 = s->px + (size_t)ty[y].s0 * s->w, *r1 = s->px + (size_t)ty[y].s1 * s->w;

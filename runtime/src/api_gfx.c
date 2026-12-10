@@ -1,6 +1,7 @@
 /* Lua bindings for graphics state + primitives (docs/api/graphics.md). */
 #include "host.h"
 #include "gfx.h"
+#include "win.h"
 #include "img.h"
 #include <math.h>
 #include <string.h>
@@ -127,8 +128,11 @@ static int l_blend(lua_State *L)
 {
     if (lua_gettop(L) == 0) { gfx_blend_reset(); return 0; }
     int a = F(L, 1) & 255, b = F(L, 2) & 255, c = F(L, 3) & 255;
-    ST->blend[(b << 8) | a] = (uint8_t)c;
-    if (c != a) ST->blend_identity = 0;
+    uint8_t *e = &ST->blend[(b << 8) | a];
+    /* count entries that differ from identity, so restoring them one by one makes the table identity again */
+    ST->blend_nonid += (c != a) - (*e != a);
+    *e = (uint8_t)c;
+    ST->blend_identity = ST->blend_nonid == 0;
     return 0;
 }
 
@@ -187,11 +191,22 @@ static int l_psp_half(lua_State *L)
     return 0;
 }
 
+/* psp_view(w, h): switch the PSP screen size (board 240x136 / original 320x180) with its 2x buffer and overlay;
+   psp_pan(x, y): top-left, in game pixels, of the part of a 320x180 screen shown at 2x */
+static int l_psp_view(lua_State *L) { win_set_view((int)luaL_checkinteger(L, 1), (int)luaL_checkinteger(L, 2)); return 0; }
+static int l_psp_pan(lua_State *L)
+{
+    Window *w = win_get();
+    w->pan_x = (int)floor(2 * luaL_checknumber(L, 1) + .5);
+    w->pan_y = (int)floor(2 * luaL_checknumber(L, 2) + .5);
+    return 0;
+}
+
 void api_gfx_register(lua_State *L)
 {
     (void)L;
     static const luaL_Reg fns[] = {
-        {"psp_half", l_psp_half}, {"camera", l_camera}, {"tcamera", l_tcamera}, {"clip", l_clip}, {"color", l_color},
+        {"psp_half", l_psp_half}, {"psp_view", l_psp_view}, {"psp_pan", l_psp_pan}, {"camera", l_camera}, {"tcamera", l_tcamera}, {"clip", l_clip}, {"color", l_color},
         {"pal", l_pal}, {"palt", l_palt}, {"palette", l_palette}, {"rgb", l_rgb}, {"hsv", l_hsv},
         {"blend", l_blend}, {"fillp", l_fillp}, {"sfillp", l_sfillp}, {"cls", l_cls},
         {"pset", l_pset}, {"pget", l_pget}, {"line", l_line}, {"rect", l_rect}, {"rectfill", l_rectfill},

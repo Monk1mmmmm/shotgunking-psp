@@ -25,7 +25,20 @@ void plat_headless_zoom(int z) { (void)z; }
 void plat_headless_wav(const char *path) { (void)path; }
 void plat_headless_pad(int connected) { (void)connected; }
 void plat_headless_mouse(const char *spec) { (void)spec; }
-void plat_headless_press(const char *spec) { (void)spec; }
+/* test hook (args.txt: --press "frame:button:len,..."): scripted presses added to the real pad, so the
+   emulator can be driven without input. Buttons as in plat_headless.c; frames count plat_poll() calls. */
+typedef struct { int frame, len; char what[16]; } Press;
+static Press g_press[128];
+static int g_npress, g_pollf;
+void plat_headless_press(const char *spec)
+{
+    char buf[2048];
+    snprintf(buf, sizeof buf, "%s", spec);
+    for (char *t = strtok(buf, ","); t && g_npress < 128; t = strtok(NULL, ",")) {
+        Press p = {0, 1, ""};
+        if (sscanf(t, "%d:%15[^:]:%d", &p.frame, p.what, &p.len) >= 2) g_press[g_npress++] = p;
+    }
+}
 int plat_is_headless(void) { return 0; }
 
 static volatile int g_quit;
@@ -167,31 +180,50 @@ void plat_present(Window *w)
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
 
     int W = 0, H = 0, ox = 0, oy = 0;
-    int gpu = s->hpx && s->hw <= FB_W && tex_ok(s->hpx, s->hw);
+    /* the 2x buffer (board screen) or a native screen that fits (intro 480x272): 1:1, centred.
+       A 2x buffer larger than the display (320x180 screens): its panned 480x272 window, copied out */
+    static uint8_t *pan, *opan;
+    uint8_t *tp = s->hpx ? s->hpx : s->px, *op = o ? o->px : NULL;
+    int tw = s->hpx ? s->hw : s->w, th = s->hpx ? s->hh : s->h, ts = tw;
+    int ow = o ? o->w : 0, oh = o ? o->h : 0, os = ow;
+    if (s->hpx && (tw > FB_W || th > FB_H)) {
+        if (!pan) { pan = memalign(64, 512 * FB_H); opan = memalign(64, 512 * FB_H); }
+        if (pan && opan) {
+            win_pan_window(pan, o ? opan : NULL);
+            tp = pan; tw = FB_W; th = FB_H; ts = 512;
+            if (o) { op = opan; ow = FB_W; oh = FB_H; os = 512; }
+        }
+    }
+    int gpu = tw <= FB_W && th <= FB_H && tex_ok(tp, ts);
     if (gpu) {
-        W = s->hw; H = s->hh; ox = (FB_W - W) / 2; oy = (FB_H - H) / 2;
-        sceKernelDcacheWritebackRange(s->hpx, (unsigned)(s->hw * s->hh));
+        W = tw; H = th; ox = (FB_W - W) / 2; oy = (FB_H - H) / 2;
+        if (W < FB_W || H < FB_H) {   /* border in the window's background colour */
+            uint32_t c = w->bgcol >= 0 ? g_clut[w->bgcol & 255] : 0xff000000u;
+            sceGuClearColor(c);
+            sceGuClear(GU_COLOR_BUFFER_BIT);
+        }
+        sceKernelDcacheWritebackRange(tp, (unsigned)(ts * th));
         sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
         sceGuClutLoad(256 / 8, g_clut);
         sceGuTexMode(GU_PSM_T8, 0, 0, 0);
-        sceGuTexImage(0, pow2(W), pow2(H), s->hw, s->hpx);
+        sceGuTexImage(0, pow2(W), pow2(H), ts, tp);
         sceGuTexFlush();
         blit(W, H, ox, oy, W, H);
-        if (o && tex_ok(o->px, o->w) && o->h <= 512) {   /* overlay: key colour transparent, scaled to the screen */
+        if (o && tex_ok(op, os) && oh <= 512) {   /* overlay: key colour transparent, scaled to the screen */
             for (int i = 0; i < 256; i++) g_oclut[i] = i == w->overlay_key ? 0 : g_clut[i];
             sceKernelDcacheWritebackRange(g_oclut, sizeof g_oclut);
-            sceKernelDcacheWritebackRange(o->px, (unsigned)(o->w * o->h));
+            sceKernelDcacheWritebackRange(op, (unsigned)(os * oh));
             sceGuEnable(GU_ALPHA_TEST);
             sceGuAlphaFunc(GU_GREATER, 0, 0xff);
             sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
             sceGuClutLoad(256 / 8, g_oclut);
-            sceGuTexImage(0, pow2(o->w), pow2(o->h), o->w, o->px);
+            sceGuTexImage(0, pow2(ow), pow2(oh), os, op);
             sceGuTexFlush();
-            blit(o->w, o->h, ox, oy, W, H);
+            blit(ow, oh, ox, oy, W, H);
             sceGuDisable(GU_ALPHA_TEST);
             sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
             sceGuClutLoad(256 / 8, g_clut);
-            sceGuTexImage(0, pow2(W), pow2(H), s->hw, s->hpx);
+            sceGuTexImage(0, pow2(W), pow2(H), ts, tp);
             sceGuTexFlush();
         }
         if (w->flash > 0) {   /* brighten: dst + src * flash */
@@ -275,6 +307,18 @@ void plat_poll(void)
     g_sel_prev = sel;
     nub(c.Lx, &p->axis[PA_RLEFT], &p->axis[PA_RRIGHT]);
     nub(c.Ly, &p->axis[PA_RUP], &p->axis[PA_RDOWN]);
+    static const struct { const char *n; int b; } bm[] = {
+        {"a", PB_A}, {"b", PB_B}, {"x", PB_X}, {"y", PB_Y}, {"start", PB_START}, {"back", PB_BACK},
+        {"touchpad", PB_TOUCHPAD}, {"lshoulder", PB_LSHOULDER}, {"rshoulder", PB_RSHOULDER}, {"up", PB_DUP},
+        {"down", PB_DDOWN}, {"left", PB_DLEFT}, {"right", PB_DRIGHT}, {NULL, 0}};
+    static const struct { const char *n; int a; } am[] = {
+        {"rx-", PA_RLEFT}, {"rx+", PA_RRIGHT}, {"ry-", PA_RUP}, {"ry+", PA_RDOWN}, {"ltrig", PA_LTRIG}, {"rtrig", PA_RTRIG}, {NULL, 0}};
+    for (int i = 0; i < g_npress; i++) {
+        if (g_pollf < g_press[i].frame || g_pollf >= g_press[i].frame + g_press[i].len) continue;
+        for (int k = 0; bm[k].n; k++) if (!strcmp(bm[k].n, g_press[i].what)) p->btn[bm[k].b] = 1;
+        for (int k = 0; am[k].n; k++) if (!strcmp(am[k].n, g_press[i].what)) p->axis[am[k].a] = 1;
+    }
+    g_pollf++;
     g_in.mouse_moved = 0;
     g_in.mouse_btn = 0;
 }

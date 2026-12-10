@@ -11,4 +11,23 @@ return {
   { file = "code/lang.lua",
     old = 'match(s, "(.+):(%d+):(.+)")',
     new = 'psp_match_kdp(s)', all = true },
+
+  -- ---------------------------------------------------------------- layout (kept under SUGAR_NOFAST)
+  -- story vignettes at 2x (240x136): picture and text moved up so 6-7 text lines fit under the 64-px picture
+  { file = "code/menu.lua", layout = true,
+    old = '\t\tlocal y=16\n\t\trectfill(x,y,x+vw-1,y+vh-1,5)',
+    new = '\t\tlocal y=PSP and 6 or 16\n\t\trectfill(x,y,x+vw-1,y+vh-1,5)' },
+  { file = "code/menu.lua", layout = true,
+    old = 'local cy=96--e.t/10', new = 'local cy=PSP and 76 or 96' },
+  -- info mode: card hint buttons match the 1x cards in their slots (12x16 game px); frame drawn at 1x
+  { file = "code.lua", layout = true,
+    old = 'local c=mk_hint_but(sl.x,sl.y,24,32,desc,{4,3})',
+    new = 'local c=mk_hint_but(sl.x,sl.y,PSP and 12 or 24,PSP and 16 or 32,desc,{4,3})' },
+  { file = "code.lua", layout = true,
+    old = '\n\t\t\t\trect(x, y - 1, x + 22, y + 29, 5)\n',
+    new = '\n\t\t\t\tif PSP then psp_half(x, y) end rect(x, y - 1, x + 22, y + 29, 5) if PSP then psp_half() end\n' },
+  -- ... and the virtual mouse lands inside them
+  { file = "code/gamepad.lua", layout = true,
+    old = '\t\tif mMenu.x < 149 then\n\t\t\tmx = mx + 21',
+    new = '\t\tif mMenu.x < 149 then\n\t\t\tmx = mx + (PSP and 10 or 21)' },
 }

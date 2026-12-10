@@ -36,6 +36,7 @@ typedef struct DrawState {
     Surface *sheet;
     Grid sheet_grid, grid;      /* sheet's stored grid copy / active grid */
     int blend_identity;
+    int blend_nonid;            /* entries that differ from identity (blend_identity = !blend_nonid) */
 } DrawState;
 
 extern DrawState *ST;

@@ -116,7 +116,7 @@ void plat_poll(void)
     static const struct { const char *n; int b; } bm[] = {
         {"a", PB_A}, {"b", PB_B}, {"x", PB_X}, {"y", PB_Y}, {"start", PB_START}, {"back", PB_BACK},
         {"lshoulder", PB_LSHOULDER}, {"rshoulder", PB_RSHOULDER}, {"up", PB_DUP}, {"down", PB_DDOWN},
-        {"left", PB_DLEFT}, {"right", PB_DRIGHT}, {NULL, 0}};
+        {"left", PB_DLEFT}, {"right", PB_DRIGHT}, {"touchpad", PB_TOUCHPAD}, {NULL, 0}};
     static const struct { const char *n; int a; } am[] = {
         {"rx-", PA_RLEFT}, {"rx+", PA_RRIGHT}, {"ry-", PA_RUP}, {"ry+", PA_RDOWN}, {"ltrig", PA_LTRIG}, {"rtrig", PA_RTRIG}, {NULL, 0}};
     for (int i = 0; i < g_npress; i++) {

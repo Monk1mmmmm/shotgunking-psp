@@ -46,6 +46,8 @@ int main(int argc, char **argv)
     mkdir(PSP_SAVE_DIR "/save", 0777);
     vfs_set_root_ro(".");
     WIN_PSP = GFX_HIRES = 1;
+#else
+    vfs_set_root_ro("game");   /* desktop: the user's own lang/ lives in game/ */
 #endif
     int frames = plat_is_headless() ? 60 : -1, every = 0, first = 0;
     const char *dump = NULL;

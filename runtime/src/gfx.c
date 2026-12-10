@@ -64,6 +64,7 @@ void surf_enable_hires(Surface *s)
 static int g_saved_clip[4];
 void gfx_half(int on, int ax, int ay)
 {
+    if (on && !ST->target->hpx) return;   /* native screen (no 2x buffer): psp_half() is a no-op */
     if (on && !HS_HALF) {
         g_saved_clip[0] = ST->cx0; g_saved_clip[1] = ST->cx1; g_saved_clip[2] = ST->cy0; g_saved_clip[3] = ST->cy1;
         ST->cx0 = ST->cy0 = -4096; ST->cx1 = ST->cy1 = 8192;
@@ -107,6 +108,7 @@ void gfx_blend_reset(void)
 {
     for (int i = 0; i < 65536; i++) ST->blend[i] = (uint8_t)i;
     ST->blend_identity = 1;
+    ST->blend_nonid = 0;
 }
 
 void gfx_sfillp_reset(void)
@@ -175,6 +177,23 @@ void gfx_hline(int y, int x0, int x1)
             return;
         }
         memset(&T->px[y * T->w + x0], ST->drawpal[ST->col1], (size_t)(x1 - x0 + 1));
+        return;
+    }
+    Surface *T = ST->target;
+    if (T->hpx && !HS_HALF && x0 >= 0 && y >= 0 && 2 * (x1 + 1) <= T->hw && 2 * y + 2 <= T->hh) {
+        /* 2x buffer, fill pattern and/or blend: same colours as gfx_plot, written as 2x2 blocks in one loop */
+        const uint8_t *bl = ST->blend;
+        int pat = (ST->fillp >> ((y & 3) << 2)) & 15, two = ST->fillp_twocolor;
+        uint8_t c1 = ST->drawpal[ST->col1], c2 = ST->drawpal[ST->col2];
+        uint8_t *p = T->hpx + (size_t)(2 * y) * T->hw + 2 * x0;
+        int hw = T->hw;
+        for (int x = x0; x <= x1; x++, p += 2) {
+            uint8_t c;
+            if ((pat >> (x & 3)) & 1) { if (!two) continue; c = c2; } else c = c1;
+            uint8_t *q = p + hw;
+            p[0] = bl[(p[0] << 8) | c]; p[1] = bl[(p[1] << 8) | c];
+            q[0] = bl[(q[0] << 8) | c]; q[1] = bl[(q[1] << 8) | c];
+        }
         return;
     }
     for (int x = x0; x <= x1; x++) gfx_plot(x, y);

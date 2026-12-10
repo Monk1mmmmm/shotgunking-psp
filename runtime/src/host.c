@@ -3,6 +3,7 @@
 #include "vfs.h"
 #include "win.h"
 #include "timing.h"
+#include "input.h"
 #include "lualib.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,19 @@ static const char *api_names[] = {
 #include "api_list.h"
 #undef X
     NULL};
+
+/* sugar_step(): one whole engine iteration (present what was drawn, sleep to the frame boundary, poll input).
+   Blocking loops (the intro splash) call it instead of returning to the main loop. */
+static int l_sugar_step(lua_State *L)
+{
+    (void)L;
+    win_present();
+    time_turnover();
+    if (plat_should_quit()) { host_shutdown(); plat_shutdown(); exit(0); }
+    plat_poll();
+    input_frame_update();
+    return 0;
+}
 
 static void register_stubs(lua_State *L)
 {
@@ -191,6 +205,9 @@ static char *apply_src_patches(lua_State *L, const char *name, char *src, size_t
             for (size_t k = 0; k < *n; k++) if (src[k] != '\r') src[j++] = src[k];
             src[j] = 0; *n = j;
         }
+        if (mine && getenv("SUGAR_NOFAST")) {   /* A/B check of the speed patches: keep only layout ones */
+            lua_getfield(L, -1, "layout"); mine = lua_toboolean(L, -1); lua_pop(L, 1);
+        }
         if (mine) {
             size_t ol, nl;
             lua_getfield(L, -1, "old"); const char *old = lua_tolstring(L, -1, &ol);
@@ -321,6 +338,9 @@ static void register_natives(lua_State *L, int nargs_start, int argc, char **arg
     api_text_register(L);
     api_audio_register(L);
     api_port_register(L);
+    /* the shipped exe runs the game as an export: data.lua then boots to the menu with DEV off */
+    lua_pushboolean(L, 1); lua_setglobal(L, "IN_EXPORT");
+    lua_register(L, "sugar_step", l_sugar_step);
 }
 
 /* ---------- Lua sampling profiler (--luaprof): count hook, self + inclusive samples per function ---------- */
@@ -410,7 +430,7 @@ int host_init(int argc, char **argv)
     lua_getglobal(L, "table"); lua_getfield(L, -1, "unpack"); lua_setglobal(L, "unpack"); lua_pop(L, 1);
     lua_newtable(L); lua_setfield(L, LUA_REGISTRYINDEX, "sugar_loaded");
     lua_getglobal(L, "debug"); lua_setfield(L, LUA_REGISTRYINDEX, "port_debug");
-    if (getenv("SUGAR_NOFAST")) srcpatch = NULL;   /* A/B check of the speed patches */
+    int nofast = getenv("SUGAR_NOFAST") != NULL;   /* A/B check of the speed patches */
     if (srcpatch) {
         if (luaL_loadfile(L, srcpatch) || lua_pcall(L, 0, 1, 0)) {
             fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
@@ -420,7 +440,7 @@ int host_init(int argc, char **argv)
 
     if (run_prelude_dir(L, prelude, nargs_start, argc, argv)) return -1;
     /* PSP: native versions of the prelude's list helpers (same semantics, no VM work per element) */
-    if (srcpatch && luaL_dostring(L, "all=psp_all foreach=psp_foreach add=psp_add del=psp_del")) {
+    if (srcpatch && !nofast && luaL_dostring(L, "all=psp_all foreach=psp_foreach add=psp_add del=psp_del")) {
         fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
         lua_pop(L, 1);
     }
