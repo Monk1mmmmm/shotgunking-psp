@@ -306,6 +306,131 @@ static int l_add(lua_State *L)
 
 /* draw_game's y-sort: for e in all(a) do del(ents,e) add(ents,e) end, in one pass. Entities are unique in
    ents, so this is: every entity of ents not in a, in order, then a in order. (a holds only ents' entities.) */
+/* psp_hdist(out, start, mode, self, a, b, dmin, dmax): the game's trace_hdist / trace_piece_dist breadth-first
+ * search, natively. Unit steps and a FIFO queue give each square its shortest step count whatever the neighbour
+ * order, so the result matches the Lua loop. out is a key (sets sq.dist and sq[out], 99 when unreached) or a table
+ * (sets out[sq]). Modes: 1 orthogonal walk (empty or type-6 piece), 2 lines a..b from dmin to dmax, 3 knight,
+ * 4 any neighbour, 5 orthogonal free. self: a piece whose own square counts as free. Returns false (the Lua code
+ * then runs) when something is outside what this covers. */
+#define HD_MAX 1024
+static int l_psp_hdist(lua_State *L)
+{
+    static const int DX[8] = {1, 0, -1, 0, 1, -1, -1, 1}, DY[8] = {0, 1, 0, -1, 1, 1, -1, -1};
+    static const int KX[8] = {2, 2, 1, -1, -2, -2, -1, 1}, KY[8] = {-1, 1, 2, 2, -1, 1, -2, -2};
+    static unsigned char ok[HD_MAX], fr[HD_MAX], wk[HD_MAX], mo[HD_MAX];
+    static int dist[HD_MAX], q[HD_MAX];
+    lua_settop(L, 8);
+    int tblout = lua_istable(L, 1);
+    if (!tblout && !lua_isstring(L, 1)) { lua_pushboolean(L, 0); return 1; }
+    if (!lua_istable(L, 2)) { lua_pushboolean(L, 0); return 1; }
+    int mode = (int)luaL_checkinteger(L, 3);
+    int hasself = !lua_isnil(L, 4);
+    int a = (int)luaL_optinteger(L, 5, 0), b = (int)luaL_optinteger(L, 6, 0);
+    lua_Number dminf = luaL_optnumber(L, 7, 1), dmaxf = luaL_optnumber(L, 8, 12);
+    int dmin = (int)dminf, dmax = (int)dmaxf;
+    if (dmin != dminf || dmax != dmaxf || a < 0 || b > 7) { lua_pushboolean(L, 0); return 1; }
+    lua_getglobal(L, "xmax"); lua_getglobal(L, "ymax"); lua_getglobal(L, "squares"); lua_getglobal(L, "fly");
+    int fly = lua_toboolean(L, 12);
+    if (!lua_isnumber(L, 9) || !lua_isnumber(L, 10) || !lua_istable(L, 11)) { lua_pushboolean(L, 0); return 1; }
+    lua_Number xmf = lua_tonumber(L, 9), ymf = lua_tonumber(L, 10);
+    int xm = (int)xmf, ym = (int)ymf;
+    if (xm != xmf || ym != ymf || xm <= 0 || ym <= 0 || xm * ym > HD_MAX) { lua_pushboolean(L, 0); return 1; }
+    int n = xm * ym, sqs = 11, top = lua_gettop(L);
+    for (int i = 0; i < n; i++) {               /* squares[1+x*ymax+y] */
+        lua_rawgeti(L, sqs, i + 1);
+        ok[i] = lua_istable(L, -1);
+        fr[i] = wk[i] = mo[i] = 0;
+        dist[i] = 99;
+        if (ok[i]) {
+            lua_getfield(L, -1, "p");
+            int p = lua_toboolean(L, -1);
+            if (!p) {
+                lua_getfield(L, -2, "reserved");
+                fr[i] = !lua_toboolean(L, -1);
+                lua_pop(L, 1);
+                wk[i] = 1;
+            } else {
+                if (hasself && lua_compare(L, -1, 4, LUA_OPEQ)) fr[i] = 1;
+                if (lua_istable(L, -1)) {
+                    lua_getfield(L, -1, "type");
+                    wk[i] = lua_type(L, -1) == LUA_TNUMBER && lua_tonumber(L, -1) == 6;
+                    lua_pop(L, 1);
+                } else { lua_settop(L, top); lua_pushboolean(L, 0); return 1; }
+            }
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "moat");
+            mo[i] = lua_toboolean(L, -1);
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+    }
+    int qh = 0, qt = 0, ns = luaL_len(L, 2);
+    for (int i = 1; i <= ns; i++) {
+        lua_rawgeti(L, 2, i);
+        if (lua_isnil(L, -1)) { lua_pop(L, 1); continue; }
+        if (!lua_istable(L, -1)) { lua_settop(L, top); lua_pushboolean(L, 0); return 1; }
+        lua_getfield(L, -1, "px"); lua_getfield(L, -2, "py");
+        lua_Number px = lua_tonumber(L, -2), py = lua_tonumber(L, -1);
+        int x = (int)px, y = (int)py, c = x * ym + y;
+        if (x != px || y != py || x < 0 || x >= xm || y < 0 || y >= ym || !ok[c]) { lua_settop(L, top); lua_pushboolean(L, 0); return 1; }
+        lua_rawgeti(L, sqs, c + 1);
+        int same = lua_rawequal(L, -1, -4);
+        lua_pop(L, 4);
+        if (!same) { lua_settop(L, top); lua_pushboolean(L, 0); return 1; }
+        if (dist[c] > 0) { dist[c] = 0; q[qt++] = c; }
+    }
+    while (qh < qt) {
+        int c = q[qh++], x = c / ym, y = c % ym, nd = dist[c] + 1;
+#define HD_TRY(nx, ny, cond) do { int _x = (nx), _y = (ny); if (_x >= 0 && _x < xm && _y >= 0 && _y < ym) { int _c = _x * ym + _y; \
+        if (ok[_c] && (cond) && dist[_c] > nd) { dist[_c] = nd; q[qt++] = _c; } } } while (0)
+        switch (mode) {
+        case 1: for (int d = 0; d < 4; d++) HD_TRY(x + DX[d], y + DY[d], wk[_c]); break;
+        case 3: for (int d = 0; d < 8; d++) HD_TRY(x + KX[d], y + KY[d], fr[_c]); break;
+        case 4: for (int d = 0; d < 8; d++) HD_TRY(x + DX[d], y + DY[d], 1); break;
+        case 5: for (int d = 0; d < 4; d++) HD_TRY(x + DX[d], y + DY[d], fr[_c]); break;
+        case 2:
+            for (int d = a; d <= b; d++)
+                for (int k = dmin; k <= dmax; k++) {
+                    int lx = x + DX[d] * k, ly = y + DY[d] * k;
+                    int in = lx >= 0 && lx < xm && ly >= 0 && ly < ym && ok[lx * ym + ly];
+                    int lc = in ? lx * ym + ly : 0;
+                    if (in && fr[lc]) {
+                        if (dist[lc] > nd) { dist[lc] = nd; q[qt++] = lc; }
+                        if (mo[lc]) break;
+                    } else if (!(in && fly)) break;
+                }
+            break;
+        default: lua_settop(L, top); lua_pushboolean(L, 0); return 1;
+        }
+#undef HD_TRY
+    }
+    /* writes: every square of the list to 99 in list order (as the Lua reset loop), then the reached ones */
+    int nl = luaL_len(L, sqs);
+    for (int i = 1; i <= nl; i++) {
+        lua_rawgeti(L, sqs, i);
+        if (lua_isnil(L, -1)) { lua_pop(L, 1); break; }
+        if (tblout) { lua_pushinteger(L, 99); lua_settable(L, 1); }
+        else {
+            lua_pushinteger(L, 99); lua_setfield(L, -2, "dist");
+            lua_pushvalue(L, 1); lua_pushinteger(L, 99); lua_settable(L, -3);
+            lua_pop(L, 1);
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (dist[i] >= 99) continue;
+        lua_rawgeti(L, sqs, i + 1);
+        if (tblout) { lua_pushinteger(L, dist[i]); lua_settable(L, 1); }
+        else {
+            lua_pushinteger(L, dist[i]); lua_setfield(L, -2, "dist");
+            lua_pushvalue(L, 1); lua_pushinteger(L, dist[i]); lua_settable(L, -3);
+            lua_pop(L, 1);
+        }
+    }
+    lua_settop(L, top);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 static int l_psp_zmove(lua_State *L)
 {
     argtype(L, 1, LUA_TTABLE, "psp_zmove");
@@ -600,7 +725,7 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
                                    {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};

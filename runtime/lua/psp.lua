@@ -82,7 +82,19 @@ local function update_pan()
 end
 -- "info" is Select on the PSP; the PS4 glyph set shows a (dithered) touchpad for it: print SELECT instead
 local _draw_button = draw_button
+-- L1 / R1 are Select+L / Select+R on the PSP: the prompt says so ("SEL+L" / "SEL+R")
+local SEL_PROMPT = { leftPage = "SEL+L", rightPage = "SEL+R" }
 function draw_button(but, x, y, ...)
+  local sp = SEL_PROMPT[but]
+  if sp then
+    local sav = font()
+    font("pico")
+    local w = txtwidth(sp)
+    rectfill(x, y, x + w + 1, y + 6, 1)
+    lprint(sp, x + 1, y + 1, btn(but) and 5 or 4)
+    font(sav)
+    return w + 2
+  end
   if but ~= "info" then return _draw_button(but, x, y, ...) end
   local sav = font()
   font("pico")

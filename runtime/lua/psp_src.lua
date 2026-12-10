@@ -151,4 +151,69 @@ return {
   { file = "code/codex.lua", layout = true,
     old = 'add_child(bg,achb)',
     new = 'if PSP then achb.x,achb.y=achb.x-pan_bg.x,achb.y-pan_bg.y add_child(pan_bg,achb) else add_child(bg,achb) end' },
+  -- enemy turn (the lag spike after each move): trace_heros_dists runs the same breadth-first search 7 to 8 times
+  -- and trace_piece_dist once per enemy, through closures that build a table per square and dsq calls per step.
+  -- psp_hdist (api_port.c) does the search natively with the same neighbour rules; the Lua stays as the fallback.
+  { file = "code.lua",
+    old = 'trace_hdist("wdist",{hsq},gnx)',
+    new = 'if not psp_hdist("wdist",{hsq},1,nil) then trace_hdist("wdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("rdist",{hsq},gnx)',
+    new = 'if not psp_hdist("rdist",{hsq},2,nil,0,3,stack.rook_minr,12) then trace_hdist("rdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("qdist",{hsq},gnx)',
+    new = 'if not psp_hdist("qdist",{hsq},2,nil,0,7,stack.queen_minr) then trace_hdist("qdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("bdist",{hsq},gnx)',
+    new = 'if not psp_hdist("bdist",{hsq},2,nil,4,7,stack.bishop_minr) then trace_hdist("bdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("kdist",{hsq},gnx)',
+    new = 'if not psp_hdist("kdist",{hsq},3,nil) then trace_hdist("kdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("gdist",a,gnx)',
+    new = 'if not psp_hdist("gdist",a,1,nil) then trace_hdist("gdist",a,gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("ddist",{hsq},gnx)',
+    new = 'if not psp_hdist("ddist",{hsq},4,nil) then trace_hdist("ddist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("doubt_dist",a)',
+    new = 'if not psp_hdist("doubt_dist",a,5,nil) then trace_hdist("doubt_dist",a) end' },
+  { file = "code.lua",
+    old = '\n\t\n\tfor sq in all(squares) do dgr[sq]=99 end\n',
+    new = '\n\tdo local m,a,b,mn,mx=5 if e.seek=="bdist" then m,a,b,mn=2,4,7,stack.bishop_minr elseif e.seek=="rdist" then m,a,b,mn,mx=2,0,3,stack.rook_minr,12 '
+       .. 'elseif e.seek=="qdist" then m,a,b,mn=2,0,7,stack.queen_minr elseif e.seek=="kdist" then m=3 end '
+       .. 'if psp_hdist(dgr,{get_hero_sq()},m,e,a,b,mn,mx) then return end end\n'
+       .. '\tfor sq in all(squares) do dgr[sq]=99 end\n' },
+  -- parse_effect splits and rejoins a card key every call (pick / build_stack / card hints, thousands per level
+  -- start and hundreds per move): remember each key's result (reset when the piece list is rebuilt). Every caller
+  -- (code.lua, codex.lua) only reads the target table, so the cached one is shared.
+  { file = "code.lua",
+    old = 'function parse_effect(s)\n\tlocal targets={bad=true}\n',
+    new = 'local psp_pe_c,psp_pe_pn={}\nfunction parse_effect(s)\n'
+       .. '\tif psp_pe_pn~=PIECES_NAMES then psp_pe_c,psp_pe_pn={},PIECES_NAMES end\n'
+       .. '\tlocal c=psp_pe_c[s]\n'
+       .. '\tif c then return c[1],c[2] end\n'
+       .. '\tlocal r,t=psp_parse_effect0(s)\n'
+       .. '\tif s~=nil then psp_pe_c[s]={r,t} end\n'
+       .. '\treturn r,t\nend\nfunction psp_parse_effect0(s)\n\tlocal targets={bad=true}\n' },
+  -- lowercase / uppercase build a string one character at a time (the leader's name in every card hint after
+  -- each move): remember results per string, and the global i they leave behind
+  { file = "code.lua",
+    old = 'function lowercase(s)\n\tif s=="" then return "" end\n',
+    new = 'local psp_lowercase_c,psp_lowercase_n={},0\nfunction lowercase(s)\n'
+       .. '\tif type(s)~="string" or s=="" then return psp_lowercase0(s) end\n'
+       .. '\tlocal c=psp_lowercase_c[s] if c then i=c[2] return c[1] end\n'
+       .. '\tlocal r=psp_lowercase0(s)\n'
+       .. '\tif psp_lowercase_n>=512 then psp_lowercase_c,psp_lowercase_n={},0 end\n'
+       .. '\tpsp_lowercase_c[s]={r,i} psp_lowercase_n=psp_lowercase_n+1\n'
+       .. '\treturn r\nend\nfunction psp_lowercase0(s)\n\tif s=="" then return "" end\n' },
+  { file = "code.lua",
+    old = 'function uppercase(s)\n\tlocal str=""\n\ti=1\n',
+    new = 'local psp_uppercase_c,psp_uppercase_n={},0\nfunction uppercase(s)\n'
+       .. '\tif type(s)~="string" or s=="" then return psp_uppercase0(s) end\n'
+       .. '\tlocal c=psp_uppercase_c[s] if c then i=c[2] return c[1] end\n'
+       .. '\tlocal r=psp_uppercase0(s)\n'
+       .. '\tif psp_uppercase_n>=512 then psp_uppercase_c,psp_uppercase_n={},0 end\n'
+       .. '\tpsp_uppercase_c[s]={r,i} psp_uppercase_n=psp_uppercase_n+1\n'
+       .. '\treturn r\nend\nfunction psp_uppercase0(s)\n\tlocal str=""\n\ti=1\n' },
 }

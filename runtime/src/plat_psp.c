@@ -651,12 +651,18 @@ void plat_poll(void)
     p->btn[PB_DDOWN] = (b & PSP_CTRL_DOWN) != 0;
     p->btn[PB_DLEFT] = (b & PSP_CTRL_LEFT) != 0;
     p->btn[PB_DRIGHT] = (b & PSP_CTRL_RIGHT) != 0;
-    if (sel) {
-        if (b & PSP_CTRL_LTRIGGER) { p->btn[PB_LSHOULDER] = 1; g_sel_used = 1; }
-        if (b & PSP_CTRL_RTRIGGER) { p->btn[PB_RSHOULDER] = 1; g_sel_used = 1; }
-    } else {
-        p->axis[PA_LTRIG] = (b & PSP_CTRL_LTRIGGER) ? 1.0f : 0.0f;
-        p->axis[PA_RTRIG] = (b & PSP_CTRL_RTRIGGER) ? 1.0f : 0.0f;
+    /* a trigger pressed with Select held stays the shoulder button (L1/R1) until it is released, whatever
+       Select does meanwhile (souls: hold Select+R, aim, release R) */
+    static int lat_l, lat_r, prev_lt, prev_rt;
+    int lt = (b & PSP_CTRL_LTRIGGER) != 0, rt = (b & PSP_CTRL_RTRIGGER) != 0;
+    if (!lt) lat_l = 0;
+    if (!rt) lat_r = 0;
+    if (sel && lt && !prev_lt) { lat_l = 1; g_sel_used = 1; }   /* only a fresh press: a held trigger stays a trigger */
+    if (sel && rt && !prev_rt) { lat_r = 1; g_sel_used = 1; }
+    prev_lt = lt; prev_rt = rt;
+    if (lat_l) p->btn[PB_LSHOULDER] = 1; else p->axis[PA_LTRIG] = lt ? 1.0f : 0.0f;
+    if (lat_r) p->btn[PB_RSHOULDER] = 1; else p->axis[PA_RTRIG] = rt ? 1.0f : 0.0f;
+    if (!sel) {
         if (g_sel_prev && !g_sel_used) p->btn[PB_BACK] = p->btn[PB_TOUCHPAD] = 1;
         g_sel_used = 0;
     }

@@ -9,7 +9,8 @@ extern lua_State *G_L;
 int  host_init(int argc, char **argv);  /* create state, register API, run prelude + main file */
 int  host_call_global(const char *fn);  /* call _init/_update/_draw if defined; 0 ok, -1 error */
 void host_shutdown(void);
-void host_prof_start(void);   /* Lua sampling profiler (--luaprof) */
+void host_prof_start(void);
+void host_prof_frame(int f);   /* Lua sampling profiler (--luaprof) */
 void host_prof_report(void);
 extern int g_apitime;          /* --apitime: time every native */
 void host_api_report(int frames);

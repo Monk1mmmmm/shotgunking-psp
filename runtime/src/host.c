@@ -482,6 +482,31 @@ void host_prof_report(void)
         fprintf(stderr, "[luaprof] %5.1f %5.1f %s\n", 100.0 * g_prof[i].incl / g_prof_samples,
                 100.0 * g_prof[i].self / g_prof_samples, g_prof[i].key);
 }
+/* per-frame spikes (with --luaprof): frames whose Lua sample count is over SUGAR_SPIKE print their top functions */
+static unsigned g_fr_self[PROF_MAX], g_fr_incl[PROF_MAX], g_fr_samples;
+void host_prof_frame(int f)
+{
+    static int thr = -1;
+    if (thr < 0) { const char *e = getenv("SUGAR_SPIKE"); thr = e ? atoi(e) : 0; }
+    if (!g_prof_on || !thr) return;
+    unsigned n = g_prof_samples - g_fr_samples;
+    if (n >= (unsigned)thr) {
+        fprintf(stderr, "[spike] frame %d: %u samples\n", f, n);
+        static unsigned d[PROF_MAX];
+        for (int i = 0; i < g_nprof; i++) d[i] = g_prof[i].incl - g_fr_incl[i];
+        static int top = -1;
+        if (top < 0) { const char *e = getenv("SUGAR_SPIKE_TOP"); top = e ? atoi(e) : 14; }
+        for (int k = 0; k < top; k++) {
+            int bi = -1;
+            for (int i = 0; i < g_nprof; i++) if (d[i] && (bi < 0 || d[i] > d[bi])) bi = i;
+            if (bi < 0) break;
+            fprintf(stderr, "[spike]   %4u incl %4u self %s\n", d[bi], g_prof[bi].self - g_fr_self[bi], g_prof[bi].key);
+            d[bi] = 0;
+        }
+    }
+    for (int i = 0; i < g_nprof; i++) { g_fr_self[i] = g_prof[i].self; g_fr_incl[i] = g_prof[i].incl; }
+    g_fr_samples = g_prof_samples;
+}
 void host_prof_start(void)
 {
     g_prof_on = 1;
