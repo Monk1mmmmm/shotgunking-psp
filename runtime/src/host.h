@@ -27,6 +27,9 @@ void api_input_register(lua_State *L);
 void api_text_register(lua_State *L);
 void api_audio_register(lua_State *L);
 void api_port_register(lua_State *L);
-extern char host_last_error[1024];   /* last Lua error + traceback, for the fatal screen */
+extern char host_last_error[1024];
+extern int g_trace, g_trace_left;
+void host_trace(const char *fmt, ...);   /* --trace breadcrumbs (trace.txt), see host.c */
+void host_trace_arm(const char *what);   /* last Lua error + traceback, for the fatal screen */
 
 #endif

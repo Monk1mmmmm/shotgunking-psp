@@ -443,3 +443,19 @@ function load_lang(s, ...)
   end
   return _load_lang(s, ...)
 end
+
+-- ---------------------------------------------------------------- --trace breadcrumbs (crash hunting on hardware)
+if psp_trace then
+  for _, n in pairs({"init_menu", "init_codex", "init_game", "init_credits", "init_achievements", "fade_to", "open_menu",
+                     "show_title", "remove_last_pan", "remove_buts"}) do
+    local f = _G[n]
+    if type(f) == "function" then
+      _G[n] = function(...)
+        psp_trace(n)
+        local r = { f(...) }
+        psp_trace(n .. " done")
+        return unpack(r)
+      end
+    end
+  end
+end

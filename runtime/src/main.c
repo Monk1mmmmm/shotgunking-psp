@@ -98,6 +98,7 @@ int main(int argc, char **argv)
         if (plat_should_quit()) break;
         if (f == prof_from && f) host_prof_start();
         uint32_t t0 = plat_ticks();
+        if (g_trace_left > 0) { host_trace("f%d update", f); g_trace_left--; }
         plat_poll();
         input_frame_update();
         if (host_call_global("_update")) { plat_fatal("Lua error in _update (see stderr)"); return 1; }
@@ -112,8 +113,10 @@ int main(int argc, char **argv)
         }
         if (t1 > due + 50) due = t1;   /* hopelessly behind: resync instead of bursting */
         skipped = 0;
+        if (g_trace_left > 0) host_trace("f%d draw", f);
         if (host_call_global("_draw")) { plat_fatal("Lua error in _draw (see stderr)"); return 1; }
         uint32_t t2 = plat_ticks();
+        if (g_trace_left > 0) host_trace("f%d present", f);
         win_present();
         uint32_t t3 = plat_ticks();
         pu += t1 - t0; pd += t2 - t1; pp += t3 - t2; ndraw++;

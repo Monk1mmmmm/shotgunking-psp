@@ -10,6 +10,7 @@
 #include <pspctrl.h>
 #include <pspaudio.h>
 #include <psppower.h>
+#include <pspsdk.h>
 #include <psprtc.h>
 #include <pspdebug.h>
 #include <pspgu.h>
@@ -63,6 +64,7 @@ static volatile int g_audrun;
 static int audio_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
+    pspSdkDisableFPUExceptions();   /* per thread: see plat_init */
     static int16_t buf[2][AUD_SAMPLES * 2] __attribute__((aligned(64)));
     int k = 0;
     while (g_audrun) {
@@ -78,6 +80,9 @@ static void plat_init(void)
 {
     if (g_inited) return;
     g_inited = 1;
+    /* The PSP FPU traps on invalid / divide-by-zero / overflow float ops by default: on hardware the game freezes
+       and the console powers off (PPSSPP doesn't emulate the trap). Desktop C semantics instead: inf / NaN. */
+    pspSdkDisableFPUExceptions();
     int th = sceKernelCreateThread("cb", cb_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
     if (th >= 0) sceKernelStartThread(th, 0, NULL);
     scePowerSetClockFrequency(333, 333, 166);

@@ -1,6 +1,7 @@
 /* Mixer + sample registry. Spec: docs/api/input_audio.md 2.1. OGG is streamed (stb_vorbis) per voice so the same code
  * fits the PSP's RAM; WAV is kept as source PCM (mono stays mono). Crossfade time uses the mixer's own sample clock. */
 #include "audio.h"
+#include "host.h"
 #include "vfs.h"
 #include <math.h>
 #include <stdio.h>
@@ -459,6 +460,8 @@ static uint32_t voice_index(Voice *v) { return v->s ? (uint32_t)(v->pos >> 32) :
 
 int audio_music(Sample *s, int ch, int loop, double fade, int sync, double start)
 {
+    host_trace_arm("music");
+    host_trace("music %s ch%d fade %d", s ? s->name : "-", ch, (int)fade);
     audio_lock();
     if (ch < 0 || ch >= AUD_CHANNELS) ch = pick_channel();
     if (ch < 0) { audio_unlock(); return -1; }

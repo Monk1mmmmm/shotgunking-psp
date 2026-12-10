@@ -1,4 +1,5 @@
 #include "win.h"
+#include "host.h"
 #include "surf.h"
 #include <stdio.h>
 #include <string.h>
@@ -68,6 +69,8 @@ void win_resize_screen(int w, int h)
 
 void win_set_view(int w, int h)
 {
+    host_trace_arm("view");
+    host_trace("view %dx%d", w, h);
     win_resize_screen(w, h);
     Surface *o = g_win.overlay;
     if (o && (o->w != 2 * w || o->h != 2 * h)) {

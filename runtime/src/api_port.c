@@ -383,6 +383,7 @@ static int l_match_kdp(lua_State *L)
 }
 
 uint64_t plat_ticks_us(void);
+static int l_psp_trace(lua_State *L) { host_trace("lua %s", luaL_optstring(L, 1, "")); return 0; }
 static int l_psp_us(lua_State *L) { lua_pushnumber(L, (lua_Number)plat_ticks_us()); return 1; }
 
 /* psp_entity_fns() -> upe, dre bound to the globals table */
@@ -417,7 +418,7 @@ void api_port_register(lua_State *L)
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
                                    {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
-                                   {"psp_us", l_psp_us}, {"psp_track", l_psp_track}, {"psp_split", l_split},
+                                   {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};
     (void)L;
     host_register(fns);

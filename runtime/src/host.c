@@ -1,3 +1,4 @@
+#include <stdarg.h>
 #include "host.h"
 #include "plat.h"
 #include "vfs.h"
@@ -174,6 +175,28 @@ static int msgh(lua_State *L)
 }
 
 char host_last_error[1024];
+
+/* --trace: crash breadcrumbs for hardware (no debugger there). Each line is appended to trace.txt and the file
+   closed again, so it survives a hard freeze. Lines are only written for a while after a screen or music change. */
+int g_trace, g_trace_left;
+void host_trace(const char *fmt, ...)
+{
+    if (!g_trace || g_trace_left <= 0) return;
+    FILE *f = fopen("trace.txt", "a");
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+void host_trace_arm(const char *what)
+{
+    if (!g_trace) return;
+    g_trace_left = 600;
+    host_trace("== %s", what);
+}
 
 static int pcall_tb(lua_State *L, int nargs, int nres)
 {
@@ -409,6 +432,7 @@ int host_init(int argc, char **argv)
         else if (!strcmp(argv[i], "--main") && i + 1 < argc) main_file = argv[++i];
         else if (!strcmp(argv[i], "--patch") && i + 1 < argc && npatch < 8) patches[npatch++] = argv[++i];
         else if (!strcmp(argv[i], "--psp") && npatch < 8) { patches[npatch++] = "runtime/lua/psp.lua"; srcpatch = "runtime/lua/psp_src.lua"; }
+        else if (!strcmp(argv[i], "--trace")) { g_trace = 1; remove("trace.txt"); }
         else if (!strcmp(argv[i], "--srcpatch") && i + 1 < argc) srcpatch = argv[++i];
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) vfs_set_root(argv[++i]);
         else if (!strcmp(argv[i], "--")) { nargs_start = i + 1; break; }
