@@ -71,7 +71,8 @@ static int l_freeze(lua_State *L)
 static int l_sleep(lua_State *L) { plat_delay((uint32_t)floor(lua_tonumber(L, 1) * 1000 + 0.5)); return 0; }
 #include "plat.h"
 /* headless: fixed epoch so runs (RNG seed) are reproducible */
-static int l_rawtime(lua_State *L) { lua_pushnumber(L, plat_is_headless() ? 1700000000.0 : (double)time(NULL)); return 1; }
+int g_fixed_epoch;   /* --fixedseed (PSP tests) */
+static int l_rawtime(lua_State *L) { lua_pushnumber(L, plat_is_headless() || g_fixed_epoch ? 1700000000.0 : (double)time(NULL)); return 1; }
 static int push_tm(lua_State *L, struct tm *t)
 {
     lua_pushinteger(L, t->tm_sec); lua_pushinteger(L, t->tm_min); lua_pushinteger(L, t->tm_hour);

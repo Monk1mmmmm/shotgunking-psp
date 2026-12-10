@@ -21,7 +21,9 @@ static int l_psp_pal_rst(lua_State *L)
     for (int i = 0; i <= 9; i++) { ST->drawpal[i] = (uint8_t)i; DISP_PAL[i] = (uint8_t)i; }
     for (int i = 1; i <= 9; i++) ST->palt[i] = 0;
     ST->palt[0] = 1;
+    if (ST->sfillp[1] >> 16) ST->sfillp_npat--;
     ST->sfillp[1] = 1;   /* (0 << 16) | 1, as l_sfillp stores it */
+    ST->pal_ver++;
     return 0;
 }
 
@@ -72,7 +74,7 @@ static int l_psp_board_cache(lua_State *L)
     luaL_checktype(L, 1, LUA_TTABLE);
     Surface *T = ST->target;
     int n = (int)luaL_len(L, 1);
-    if (n <= 0 || n > 256 || !T || !T->hpx || HS_HALF || !ST->blend_identity) { lua_pushboolean(L, 0); return 1; }
+    if (n <= 0 || n > 256 || !T || !T->hpx || T->gpu || HS_HALF || !ST->blend_identity) { lua_pushboolean(L, 0); return 1; }
     int xs[256], ys[256], frs[256];
     uint32_t sig = 2166136261u;
     int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30);

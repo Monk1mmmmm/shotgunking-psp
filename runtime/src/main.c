@@ -35,7 +35,7 @@ int main(int argc, char **argv)
     static char *psp_argv[32] = {"sugar", "--psp", "--perf", "--frameskip", "2", "--root", PSP_SAVE_DIR,
                                  "--bccache", PSP_SAVE_DIR "/luac"};
     argc = 9;
-    static char extra[512];
+    static char extra[8192];
     FILE *af = fopen("args.txt", "r");
     if (af) {
         size_t n = fread(extra, 1, sizeof extra - 1, af);
@@ -67,6 +67,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--pad")) plat_headless_pad(1);
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) plat_headless_press(argv[++i]);
         else if (!strcmp(argv[i], "--perf")) g_perf = 1;
+        else if (!strcmp(argv[i], "--nogpu")) plat_gpu(0);
+        else if (!strcmp(argv[i], "--gpu")) plat_gpu(1);
+        else if (!strcmp(argv[i], "--shots") && i + 1 < argc) plat_shots(argv[++i]);
+        else if (!strcmp(argv[i], "--fixedseed")) { extern int g_fixed_epoch; g_fixed_epoch = 1; }
         else if (!strcmp(argv[i], "--apitime")) g_apitime = 1;
         else if (!strcmp(argv[i], "--gcpause") && i + 1 < argc) gc_pause = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--gcstepmul") && i + 1 < argc) gc_stepmul = atoi(argv[++i]);

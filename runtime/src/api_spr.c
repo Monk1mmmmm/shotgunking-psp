@@ -156,7 +156,12 @@ static int l_sset(lua_State *L)
 {
     Surface *s = ST->sheet;
     unsigned x = (unsigned)F(L, 1), y = (unsigned)F(L, 2);
-    if (s && x < (unsigned)s->w && y < (unsigned)s->h) s->px[y * s->w + x] = (uint8_t)F(L, 3);
+    if (s && x < (unsigned)s->w && y < (unsigned)s->h) {
+#ifdef __PSP__
+        gpu_dirty(s);
+#endif
+        s->px[y * s->w + x] = (uint8_t)F(L, 3);
+    }
     return 0;
 }
 

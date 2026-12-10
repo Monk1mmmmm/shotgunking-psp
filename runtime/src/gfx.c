@@ -102,6 +102,7 @@ void gfx_pal_reset(void)
 {
     for (int i = 0; i < 256; i++) { DISP_PAL[i] = (uint8_t)i; ST->drawpal[i] = (uint8_t)i; ST->palt[i] = 0; }
     ST->palt[0] = 1;
+    ST->pal_ver++;
 }
 
 void gfx_blend_reset(void)
@@ -114,6 +115,8 @@ void gfx_blend_reset(void)
 void gfx_sfillp_reset(void)
 {
     for (int i = 0; i < 256; i++) ST->sfillp[i] = (uint32_t)i;
+    ST->sfillp_npat = 0;
+    ST->pal_ver++;
 }
 
 void gfx_set_color(int pair)
@@ -124,6 +127,9 @@ void gfx_set_color(int pair)
 
 void gfx_set_target(Surface *s)
 {
+#ifdef __PSP__
+    gpu_target_changed(s);
+#endif
     ST->target = s;
     ST->cx0 = 0; ST->cy0 = 0;
     ST->cx1 = s->w - 1; ST->cy1 = s->h - 1;
@@ -168,6 +174,17 @@ void gfx_hline(int y, int x0, int x1)
     if (x0 > x1) return;
     if (ST->fillp == 0 && ST->blend_identity) {
         Surface *T = ST->target;
+#ifdef __PSP__
+        if (T->gpu) {
+            int a = HX(x0), b = HX(x1 + 1), ya = HY(y), yb = HY(y + 1);
+            if (a < 0) a = 0;
+            if (b > T->hw) b = T->hw;
+            if (ya < 0) ya = 0;
+            if (yb > T->hh) yb = T->hh;
+            if (b > a && yb > ya) gpu_fill(a, ya, b, yb, ST->drawpal[ST->col1]);
+            return;
+        }
+#endif
         if (T->hpx) {
             int a = HX(x0), b = HX(x1 + 1);
             if (a < 0) a = 0;
@@ -180,7 +197,7 @@ void gfx_hline(int y, int x0, int x1)
         return;
     }
     Surface *T = ST->target;
-    if (T->hpx && !HS_HALF && x0 >= 0 && y >= 0 && 2 * (x1 + 1) <= T->hw && 2 * y + 2 <= T->hh) {
+    if (T->hpx && !T->gpu && !HS_HALF && x0 >= 0 && y >= 0 && 2 * (x1 + 1) <= T->hw && 2 * y + 2 <= T->hh) {
         /* 2x buffer, fill pattern and/or blend: same colours as gfx_plot, written as 2x2 blocks in one loop */
         const uint8_t *bl = ST->blend;
         int pat = (ST->fillp >> ((y & 3) << 2)) & 15, two = ST->fillp_twocolor;
@@ -211,6 +228,9 @@ void gfx_vline(int x, int y0, int y1)
 void gfx_cls(int c)
 {
     Surface *T = ST->target;
+#ifdef __PSP__
+    if (T->gpu) gpu_clear(c & 0xff); else
+#endif
     if (T->hpx) memset(T->hpx, c & 0xff, (size_t)T->hw * T->hh);
     memset(T->px, c & 0xff, (size_t)T->w * T->h);
 }
@@ -224,6 +244,9 @@ int gfx_pget(int x, int y)
     Surface *T = ST->target;
     if (T->hpx) {
         int hx = HX(x), hy = HY(y);
+#ifdef __PSP__
+        if (T->gpu) return (hx >= 0 && hx < T->hw && hy >= 0 && hy < T->hh) ? gpu_get(hx, hy) : 0;
+#endif
         return (hx >= 0 && hx < T->hw && hy >= 0 && hy < T->hh) ? T->hpx[hy * T->hw + hx] : 0;
     }
     return T->px[y * T->w + x];

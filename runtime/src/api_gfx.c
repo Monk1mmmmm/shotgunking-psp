@@ -43,6 +43,7 @@ static int l_color(lua_State *L)
 
 static int l_pal(lua_State *L)
 {
+    ST->pal_ver++;
     int n = lua_gettop(L);
     if (n == 0) { gfx_pal_reset(); return 0; }
     if (lua_istable(L, 1)) {
@@ -63,6 +64,7 @@ static int l_pal(lua_State *L)
 
 static int l_palt(lua_State *L)
 {
+    ST->pal_ver++;
     ST->palt[F(L, 1) & 0xff] = lua_gettop(L) >= 2 ? (uint8_t)lua_toboolean(L, 2) : 0;
     return 0;
 }
@@ -147,7 +149,10 @@ static int l_fillp(lua_State *L)
 static int l_sfillp(lua_State *L)
 {
     if (lua_gettop(L) == 0) { gfx_sfillp_reset(); return 0; }
-    ST->sfillp[F(L, 1) & 255] = ((uint32_t)(T(L, 2) & 0xffff) << 16) | (uint32_t)(F(L, 3) & 0xffff);
+    uint32_t *e = &ST->sfillp[F(L, 1) & 255], v = ((uint32_t)(T(L, 2) & 0xffff) << 16) | (uint32_t)(F(L, 3) & 0xffff);
+    ST->sfillp_npat += (v >> 16 != 0) - (*e >> 16 != 0);
+    *e = v;
+    ST->pal_ver++;
     return 0;
 }
 

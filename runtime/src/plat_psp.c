@@ -125,6 +125,8 @@ static uint8_t *g_rgb;            /* fallback path (screen without 2x buffer): R
 static uint32_t *g_rgba;          /* ... converted to a 512-wide 8888 texture */
 
 typedef struct { uint16_t u, v; int16_t x, y, z; } TVert;
+static int g_open;      /* a GE renderer frame list is open (see gpu_open) */
+static void *g_fb;      /* current draw (back) buffer, VRAM-relative */
 
 static void gu_init(void)
 {
@@ -203,13 +205,15 @@ armed:
 }
 void plat_loading_tick(void)
 {
-    if (!g_loading) return;
+    if (!g_loading || g_open) return;
     uint32_t now = plat_ticks();
     if (g_load_last && now - g_load_last < 33) return;
     g_load_last = now;
     if (!g_gu) gu_init();
     sceGuStart(GU_DIRECT, g_list[g_li]);
     g_li ^= 1;
+    sceGuDrawBufferList(GU_PSM_8888, g_fb, FB_STRIDE);
+    sceGuEnable(GU_TEXTURE_2D);
     sceGuClearColor(g_load_bg);
     sceGuClear(GU_COLOR_BUFFER_BIT);
     sceGuEnable(GU_BLEND);
@@ -233,7 +237,270 @@ void plat_loading_tick(void)
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
     sceGuFinish();
     sceGuSync(0, 0);
-    sceGuSwapBuffers();
+    g_fb = sceGuSwapBuffers();
+}
+
+/* ---- GE renderer: the game's 2x screen buffer is a 512x272 8888 buffer in VRAM holding the palette index in
+   red. Sprite runs are T8 textures of the surfaces' own pixels through a CLUT built from the draw state
+   (sfillp colour -> palt -> drawpal; alpha 0 = transparent), fills are flat quads, both batched and merged
+   (consecutive rows of a sprite become one quad). The software code still decides every pixel (clipping,
+   rotation, patterns): the GE only puts them in place. Reads (pget, blend tables) wait for the GE and use VRAM
+   directly. At present the buffer is drawn as a T32 texture through the display CLUT. */
+#define IDX_OFF (FB_STRIDE * FB_H * 4 * 2)
+#define GLIST_WORDS (64 * 1024)
+static unsigned int __attribute__((aligned(64))) g_glist[GLIST_WORDS];
+static int g_gpu_on = 1, g_mode;          /* mode: 0 none, 1 textured, 2 flat */
+static uint32_t g_frame = 1, g_clutv;
+static int g_clut_ok;
+static const void *g_tptr;
+static int g_ttw, g_tth, g_tstride;
+typedef struct { uint32_t c; int16_t x, y, z, pad; } CVert;
+#define MAXQ 1024
+static TVert g_tv[2 * MAXQ];
+static CVert g_cv[2 * MAXQ];
+static int g_nq;
+void plat_gpu(int on) { g_gpu_on = on; }
+/* --shots f1,f2,...: write the 2x screen's palette indices of those presented frames to shot_<f>.raw (480x272),
+   to compare the GE and software renderers frame for frame */
+static int g_shots[32], g_nshots, g_presents;
+void plat_shots(const char *spec)
+{
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", spec);
+    for (char *t = strtok(buf, ","); t && g_nshots < 32; t = strtok(NULL, ",")) g_shots[g_nshots++] = atoi(t);
+}
+static void shot_frame(Surface *s)
+{
+    g_presents++;
+    for (int i = 0; i < g_nshots; i++) {
+        if (g_shots[i] != g_presents || !s->hpx || s->hw > FB_W || s->hh > FB_H) continue;
+        static uint8_t row[FB_W];
+        char nm[32];
+        snprintf(nm, sizeof nm, "shot_%d.raw", g_presents);
+        FILE *f = fopen(nm, "wb");
+        if (!f) return;
+        for (int y = 0; y < s->hh; y++) {
+            for (int x = 0; x < s->hw; x++)
+                row[x] = s->gpu ? (uint8_t)((uint32_t *)(0x44000000u + IDX_OFF))[y * FB_STRIDE + x] : s->hpx[y * s->hw + x];
+            fwrite(row, 1, (size_t)s->hw, f);
+        }
+        fclose(f);
+    }
+}
+static uint32_t *vram_idx(void) { return (uint32_t *)(0x44000000u + IDX_OFF); }
+
+static void gpu_batch_flush(void)
+{
+    if (!g_nq) return;
+    if (g_mode == 1) {
+        TVert *v = sceGuGetMemory(2 * g_nq * sizeof(TVert));
+        memcpy(v, g_tv, 2 * g_nq * sizeof(TVert));
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * g_nq, 0, v);
+    } else {
+        CVert *v = sceGuGetMemory(2 * g_nq * sizeof(CVert));
+        memcpy(v, g_cv, 2 * g_nq * sizeof(CVert));
+        sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * g_nq, 0, v);
+    }
+    g_nq = 0;
+    if (sceGuCheckList() > (int)(sizeof g_glist) - 64 * 1024) {   /* list nearly full: run it, carry on */
+        sceGuFinish();
+        sceGuSync(0, 0);
+        g_open = 0;
+    }
+}
+static void gpu_open(void)
+{
+    if (g_open) return;
+    if (!g_gu) gu_init();
+    sceGuStart(GU_DIRECT, g_glist);
+    sceGuDrawBufferList(GU_PSM_8888, (void *)IDX_OFF, FB_STRIDE);
+    sceGuScissor(0, 0, FB_W, FB_H);
+    sceGuDisable(GU_BLEND);
+    sceGuDisable(GU_DITHER);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+    sceGuAlphaFunc(GU_GREATER, 0, 0xff);
+    sceGuTexMode(GU_PSM_T8, 0, 0, 0);
+    sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
+    g_open = 1; g_mode = 0; g_clut_ok = 0; g_tptr = NULL; g_nq = 0;
+}
+static void gpu_sync(void)
+{
+    if (!g_open) return;
+    gpu_batch_flush();
+    if (!g_open) return;
+    sceGuFinish();
+    sceGuSync(0, 0);
+    g_open = 0;
+}
+static void gpu_mode(int m)
+{
+    gpu_open();
+    if (g_mode == m) return;
+    gpu_batch_flush();
+    gpu_open();
+    if (m == 1) { sceGuEnable(GU_TEXTURE_2D); sceGuEnable(GU_ALPHA_TEST); }
+    else { sceGuDisable(GU_TEXTURE_2D); sceGuDisable(GU_ALPHA_TEST); }
+    g_mode = m;
+}
+void gpu_target_changed(Surface *s)
+{
+    if (s != ST->target && g_open) gpu_sync();   /* CPU draws elsewhere now: pending GE work reads surfaces */
+    if (s && !s->gpu) s->gwb = 0;                 /* its pixels change: write them back before the next use */
+}
+void gpu_dirty(Surface *s)
+{
+    if (g_open && s->gwb) gpu_sync();
+    s->gwb = 0;
+}
+void gpu_clear(int c)
+{
+    gpu_mode(2);
+    gpu_batch_flush();
+    gpu_open();
+    sceGuClearColor(0xff000000u | (uint32_t)c);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+}
+int gpu_get(int x, int y)
+{
+    gpu_sync();
+    return (int)(vram_idx()[y * FB_STRIDE + x] & 0xff);
+}
+void gpu_set(int x, int y, int c)
+{
+    gpu_sync();
+    vram_idx()[y * FB_STRIDE + x] = 0xff000000u | (uint32_t)c;
+}
+void gpu_fill(int x0, int y0, int x1, int y1, int c)
+{
+    if (x0 >= FB_W || y0 >= FB_H) return;
+    if (x1 > FB_W) x1 = FB_W;
+    if (y1 > FB_H) y1 = FB_H;
+    gpu_mode(2);
+    uint32_t col = 0xff000000u | (uint32_t)c;
+    if (g_nq) {   /* merge with the previous quad: same colour, continues it down or right */
+        CVert *a = &g_cv[2 * g_nq - 2], *b = a + 1;
+        if (a->c == col && a->x == x0 && b->x == x1 && b->y == y0) { b->y = (int16_t)y1; return; }
+        if (a->c == col && a->y == y0 && b->y == y1 && b->x == x0) { b->x = (int16_t)x1; return; }
+    }
+    if (g_nq == MAXQ) gpu_batch_flush();
+    gpu_mode(2);
+    CVert *a = &g_cv[2 * g_nq], *b = a + 1;
+    a->c = b->c = col;
+    a->x = (int16_t)x0; a->y = (int16_t)y0; a->z = 0;
+    b->x = (int16_t)x1; b->y = (int16_t)y1; b->z = 0;
+    g_nq++;
+}
+/* the texture for source column range [ua, ub) of row sy of surface sh: sets it when it changed */
+static int gpu_tex(Surface *sh, int ua, int ub, int sy, int *ox, int *oy)
+{
+    const uint8_t *data = sh->px;
+    int stride = sh->w;
+    if ((sh->w & 15) || ((uintptr_t)sh->px & 15)) {   /* odd width: a 16-aligned copy */
+        int tw = (sh->w + 15) & ~15;
+        if (!sh->gtex || sh->gtw != tw) { free(sh->gtex); sh->gtex = memalign(64, (size_t)tw * sh->h); sh->gtw = tw; sh->gwb = 0; }
+        if (!sh->gtex) return 0;
+        if (!sh->gwb)
+            for (int y = 0; y < sh->h; y++) memcpy(sh->gtex + (size_t)y * tw, sh->px + (size_t)y * sh->w, (size_t)sh->w);
+        data = sh->gtex; stride = tw;
+    }
+    if (!sh->gwb) {   /* CPU wrote its pixels (load, drawn into, sset): write them back once */
+        sceKernelDcacheWritebackRange((void *)data, (unsigned)(stride * sh->h));
+        sh->gwb = 1;
+    }
+    int bx = ub > 512 ? ua & ~15 : 0, by = sy >= 512 ? sy & ~7 : 0;
+    const uint8_t *p = data + (size_t)by * stride + bx;
+    int tw = stride - bx > 512 ? 512 : pow2(stride - bx), th = sh->h - by > 512 ? 512 : pow2(sh->h - by);
+    if (tw > 512) tw = 512;
+    if (p != g_tptr || tw != g_ttw || th != g_tth || stride != g_tstride) {
+        gpu_batch_flush();
+        gpu_open();
+        sceGuTexImage(0, tw, th, stride, p);
+        sceGuTexFlush();
+        g_tptr = p; g_ttw = tw; g_tth = th; g_tstride = stride;
+    }
+    *ox = bx; *oy = by;
+    return 1;
+}
+/* textured quad: source texels [u0,u1) x [v0,v1) of sh (u0 > u1 / v0 > v1: mirrored), to buffer px (x0,y0)-(x1,y1) */
+static void gpu_quad(Surface *sh, int u0, int v0, int u1, int v1, int x0, int y0, int x1, int y1)
+{
+    if (x0 >= FB_W || y0 >= FB_H) return;
+    gpu_mode(1);
+    int ox, oy;
+    if (!gpu_tex(sh, u0 < u1 ? u0 : u1, u0 < u1 ? u1 : u0, v0 < v1 ? v0 : v1, &ox, &oy)) return;
+    if (!g_clut_ok || g_clutv != ST->pal_ver) {   /* CLUT of the draw state: loaded only when it differs */
+        static uint32_t cur[256], last[256];
+        int n = (PAL_N + 7) & ~7;
+        if (n < 16) n = 16;
+        if (n > 256) n = 256;
+        for (int i = 0; i < n; i++) {
+            uint8_t e = (uint8_t)ST->sfillp[i];
+            cur[i] = ST->palt[e] ? 0 : 0xff000000u | ST->drawpal[e];
+        }
+        if (!g_clut_ok || memcmp(cur, last, (size_t)n * 4)) {
+            gpu_batch_flush();
+            gpu_open();
+            uint32_t *c = sceGuGetMemory((unsigned)n * 4 + 64);
+            c = (uint32_t *)(((uintptr_t)c + 63) & ~(uintptr_t)63);
+            memcpy(c, cur, (size_t)n * 4);
+            memcpy(last, cur, (size_t)n * 4);
+            sceGuClutLoad(n / 8, c);
+            g_clut_ok = 1;
+        }
+        g_clutv = ST->pal_ver;
+    }
+    u0 -= ox; u1 -= ox; v0 -= oy; v1 -= oy;
+    if (g_nq) {   /* the next row(s) of the same sprite: extend the previous quad */
+        TVert *a = &g_tv[2 * g_nq - 2], *b = a + 1;
+        int h = y1 - y0;
+        if (a->u == u0 && b->u == u1 && a->x == x0 && b->x == x1 && b->y == y0) {
+            if (v1 > v0 && b->v > a->v && v0 == b->v) { b->v = (uint16_t)v1; b->y = (int16_t)y1; return; }   /* down */
+            if (v1 == v0 + 1 && b->v == a->v + 1 && v0 == a->v - 1 && b->y - a->y == h) {                   /* up */
+                a->v = (uint16_t)(a->v + 1); b->v = (uint16_t)v0; b->y = (int16_t)y1; return;
+            }
+            if (v1 == v0 + 1 && b->v < a->v && v0 == b->v - 1) { b->v = (uint16_t)v0; b->y = (int16_t)y1; return; }
+        }
+    }
+    if (g_nq == MAXQ) gpu_batch_flush();
+    gpu_mode(1);
+    TVert *a = &g_tv[2 * g_nq], *b = a + 1;
+    a->u = (uint16_t)u0; a->v = (uint16_t)v0; a->x = (int16_t)x0; a->y = (int16_t)y0; a->z = 0;
+    b->u = (uint16_t)u1; b->v = (uint16_t)v1; b->x = (int16_t)x1; b->y = (int16_t)y1; b->z = 0;
+    g_nq++;
+}
+void gpu_run(const uint8_t *src, int step, int n, int bx, int by, int scale)
+{
+    Surface *sh = ST->sheet;
+    if (!sh || n <= 0) return;
+    size_t off = (size_t)(src - sh->px);
+    int sy = (int)(off / (unsigned)sh->w), sx = (int)(off % (unsigned)sh->w);
+    gpu_quad(sh, step > 0 ? sx : sx + 1, sy, step > 0 ? sx + n : sx + 1 - n, sy + 1, bx, by, bx + n * scale, by + scale);
+}
+/* a whole clipped sprite rectangle (spr / sspr unscaled): source (sx,sy) w x h, to target px (tx,ty) */
+int gpu_rect(int sx, int sy, int w, int h, int fx, int fy, int tx, int ty)
+{
+    Surface *sh = ST->sheet, *T = ST->target;
+    if (!sh || !T->gpu || ST->sfillp_npat || !ST->blend_identity) return 0;
+    if (sx < 0 || sy < 0 || sx + w > sh->w || sy + h > sh->h || w <= 0 || h <= 0) return 0;
+    int x0 = HX(tx), y0 = HY(ty), x1 = HX(tx + w), y1 = HY(ty + h);
+    if (x0 < 0 || y0 < 0 || x1 > T->hw || y1 > T->hh) return 0;
+    gpu_quad(sh, fx ? sx + w : sx, fy ? sy + h : sy, fx ? sx : sx + w, fy ? sy : sy + h, x0, y0, x1, y1);
+    return 1;
+}
+/* screen surface <-> GE: switch on while the 2x buffer fits the display; content carried over */
+static void gpu_attach(Surface *s)
+{
+    int want = g_gpu_on && s->hpx && s->hw <= FB_W && s->hh <= FB_H;
+    if (want == s->gpu) return;
+    fprintf(stderr, "[gpu] screen %dx%d (2x %dx%d): GE renderer %s\n", s->w, s->h, s->hw, s->hh, want ? "on" : "off");
+    gpu_sync();
+    uint32_t *v = vram_idx();
+    for (int y = 0; y < s->hh; y++)
+        for (int x = 0; x < s->hw; x++) {
+            if (want) v[y * FB_STRIDE + x] = 0xff000000u | s->hpx[y * s->hw + x];
+            else s->hpx[y * s->hw + x] = (uint8_t)v[y * FB_STRIDE + x];
+        }
+    s->gpu = want;
 }
 
 void plat_present(Window *w)
@@ -242,6 +509,8 @@ void plat_present(Window *w)
     plat_init();
     if (!g_gu) gu_init();
     Surface *s = w->screen, *o = w->overlay;
+    if (s->gpu) gpu_sync();
+    shot_frame(s);
     for (int i = 0; i < 256; i++) {
         uint32_t c = PAL_RGB[DISP_PAL[i]];   /* ARGB -> ABGR */
         g_clut[i] = 0xff000000u | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
@@ -250,6 +519,8 @@ void plat_present(Window *w)
 
     sceGuStart(GU_DIRECT, g_list[g_li]);
     g_li ^= 1;
+    sceGuDrawBufferList(GU_PSM_8888, g_fb, FB_STRIDE);
+    sceGuEnable(GU_TEXTURE_2D);
     sceGuClearColor(0xff000000);
     sceGuClear(GU_COLOR_BUFFER_BIT);
     sceGuDisable(GU_BLEND);
@@ -272,6 +543,10 @@ void plat_present(Window *w)
         }
     }
     int gpu = tw <= FB_W && th <= FB_H && tex_ok(tp, ts);
+    int tpsm = GU_PSM_T8;
+    if (s->gpu) {   /* GE renderer: the index buffer in VRAM is the texture (index in red) */
+        tp = (uint8_t *)sceGeEdramGetAddr() + IDX_OFF; ts = FB_STRIDE; tw = s->hw; th = s->hh; tpsm = GU_PSM_T32; gpu = 1;
+    }
     if (gpu) {
         W = tw; H = th; ox = (FB_W - W) / 2; oy = (FB_H - H) / 2;
         if (W < FB_W || H < FB_H) {   /* border in the window's background colour */
@@ -279,10 +554,10 @@ void plat_present(Window *w)
             sceGuClearColor(c);
             sceGuClear(GU_COLOR_BUFFER_BIT);
         }
-        sceKernelDcacheWritebackRange(tp, (unsigned)(ts * th));
+        if (!s->gpu) sceKernelDcacheWritebackRange(tp, (unsigned)(ts * th));
         sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
         sceGuClutLoad(256 / 8, g_clut);
-        sceGuTexMode(GU_PSM_T8, 0, 0, 0);
+        sceGuTexMode(tpsm, 0, 0, 0);
         sceGuTexImage(0, pow2(W), pow2(H), ts, tp);
         sceGuTexFlush();
         blit(W, H, ox, oy, W, H);
@@ -294,12 +569,14 @@ void plat_present(Window *w)
             sceGuAlphaFunc(GU_GREATER, 0, 0xff);
             sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
             sceGuClutLoad(256 / 8, g_oclut);
+            sceGuTexMode(GU_PSM_T8, 0, 0, 0);
             sceGuTexImage(0, pow2(ow), pow2(oh), os, op);
             sceGuTexFlush();
             blit(ow, oh, ox, oy, W, H);
             sceGuDisable(GU_ALPHA_TEST);
             sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
             sceGuClutLoad(256 / 8, g_clut);
+            sceGuTexMode(tpsm, 0, 0, 0);
             sceGuTexImage(0, pow2(W), pow2(H), ts, tp);
             sceGuTexFlush();
         }
@@ -331,7 +608,9 @@ void plat_present(Window *w)
     }
     sceGuFinish();
     sceGuSync(0, 0);
-    sceGuSwapBuffers();   /* shown from the next vblank; no wait */
+    g_fb = sceGuSwapBuffers();   /* shown from the next vblank; no wait */
+    g_frame++;
+    gpu_attach(s);
 }
 
 /* ---- input ---- */

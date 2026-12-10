@@ -133,3 +133,5 @@ uint64_t plat_ticks_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 
 void plat_loading(int on) { (void)on; }
 void plat_loading_tick(void) {}
+void plat_gpu(int on) { (void)on; }
+void plat_shots(const char *spec) { (void)spec; }

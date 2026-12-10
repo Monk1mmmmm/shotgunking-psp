@@ -14,6 +14,11 @@ typedef struct Surface {
     /* PSP path (GFX_HIRES): the screen keeps a 2x buffer that all draws go to (exact 2x pixels);
        in half mode draws land 1:1 (native-size art) anchored at a point, for compact HUD parts */
     uint8_t *hpx; int hw, hh;
+    /* GE renderer (PSP): gpu = this screen's 2x buffer is the GE's index buffer in VRAM (hpx unused meanwhile);
+       gwb = frame the pixels were last written back for the GE, gtex/gtw = 16-aligned copy for odd widths */
+    int gpu;
+    uint32_t gwb;
+    uint8_t *gtex; int gtw;
 } Surface;
 
 extern int GFX_HIRES;                       /* 2x screen buffer (PSP) */
@@ -37,13 +42,41 @@ typedef struct DrawState {
     Grid sheet_grid, grid;      /* sheet's stored grid copy / active grid */
     int blend_identity;
     int blend_nonid;            /* entries that differ from identity (blend_identity = !blend_nonid) */
+    uint32_t pal_ver;           /* bumped on every drawpal / palt / sfillp change (GE CLUT cache) */
+    int sfillp_npat;            /* sfillp entries with a pattern (GE: per-pixel path while > 0) */
 } DrawState;
+
+/* GE renderer hooks (plat_psp.c). Coordinates in 2x-buffer pixels; everything is already clipped. */
+#ifdef __PSP__
+void gpu_run(const uint8_t *src, int step, int n, int bx, int by, int scale);   /* src: pixels of ST->sheet */
+int  gpu_rect(int sx, int sy, int w, int h, int fx, int fy, int tx, int ty);   /* 1 = drawn */
+void gpu_fill(int x0, int y0, int x1, int y1, int c);                              /* [x0,x1) x [y0,y1) */
+int  gpu_get(int x, int y);
+void gpu_set(int x, int y, int c);
+void gpu_clear(int c);
+void gpu_target_changed(Surface *s);
+void gpu_dirty(Surface *s);                   /* CPU changed s's pixels (texture write-back) */
+#endif
 
 extern DrawState *ST;
 #define ST_BLEND_ID (ST->blend_identity ? ST->blend : (const uint8_t *)0)
 /* write colour c to the buffer block of target pixel (x,y), bounds-checked */
 static inline void gfx_hblock(Surface *T, int x, int y, int c, const uint8_t *blend)
 {
+#ifdef __PSP__
+    if (T->gpu) {
+        int x0 = HX(x), x1 = HX(x + 1), y0 = HY(y), y1 = HY(y + 1);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > T->hw) x1 = T->hw;
+        if (y1 > T->hh) y1 = T->hh;
+        if (x1 <= x0 || y1 <= y0) return;
+        if (blend == ST_BLEND_ID) { gpu_fill(x0, y0, x1, y1, c); return; }
+        for (int yy = y0; yy < y1; yy++)
+            for (int xx = x0; xx < x1; xx++) gpu_set(xx, yy, blend[(gpu_get(xx, yy) << 8) | c]);
+        return;
+    }
+#endif
     if (!HS_HALF) {   /* common case: a full 2x2 block inside the buffer */
         unsigned x0 = 2u * (unsigned)x, y0 = 2u * (unsigned)y;
         if (x0 + 2 <= (unsigned)T->hw && y0 + 2 <= (unsigned)T->hh) {

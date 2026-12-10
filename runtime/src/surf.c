@@ -112,6 +112,21 @@ static void blit_run(const uint8_t *src, int step, int n, int tx, int ty)
     static int16_t lut[256];
     static uint8_t seen[256];
     static uint8_t gen;
+#ifdef __PSP__
+    if (T->gpu) {
+        if (!ST->sfillp_npat && ST->blend_identity) {   /* the GE maps colours through a CLUT of this state */
+            int bx = HX(tx), by = HY(ty), sc = HS_HALF ? 1 : 2;
+            int a = 0, b = n;                            /* keep inside the buffer */
+            if (bx < 0) a = (-bx + sc - 1) / sc;
+            if (bx + n * sc > T->hw) b = (T->hw - bx) / sc;
+            if (by < 0 || by + sc > T->hh || b <= a) { for (int i = 0; i < n; i++) plot_s(tx + i, ty, src[i * step]); return; }
+            gpu_run(src + a * step, step, b - a, bx + a * sc, by, sc);
+            return;
+        }
+        for (int i = 0; i < n; i++, src += step) plot_s(tx + i, ty, *src);
+        return;
+    }
+#endif
     if (T->hpx && HS_HALF) {   /* half mode (1x art in the 2x buffer): one buffer pixel per sprite pixel */
         int hx = tx + HS_AX, hy = ty + HS_AY;
         if (hx < 0 || hy < 0 || hx + n > T->hw || hy >= T->hh) {
@@ -179,6 +194,9 @@ void spr_cell(unsigned n, int x, int y)
     if (y < ST->cy0) { ph -= ST->cy0 - y; sy += ST->cy0 - y; y = ST->cy0; }
     if (x + pw > ST->cx1 + 1) pw = ST->cx1 + 1 - x;
     if (y + ph > ST->cy1 + 1) ph = ST->cy1 + 1 - y;
+#ifdef __PSP__
+    if (ST->target->gpu && gpu_rect(sx, sy, pw, ph, 0, 0, x, y)) return;
+#endif
     int i0 = sx < 0 ? -sx : 0, i1 = sx + pw > sh->w ? sh->w - sx : pw;
     for (int j = 0; j < ph; j++) {
         int srow = sy + j;
@@ -205,6 +223,9 @@ void spr_ext(unsigned n, int x, int y, double w, double h, int fx, int fy)
     if (y < ST->cy0) { ph -= ST->cy0 - y; if (!fy) sy += ST->cy0 - y; y = ST->cy0; }
     if (x + pw > ST->cx1 + 1) { if (fx) sx += (x + pw) - (ST->cx1 + 1); pw = ST->cx1 + 1 - x; }
     if (y + ph > ST->cy1 + 1) { if (fy) sy += (y + pw) - (ST->cy1 + 1); ph = ST->cy1 + 1 - y; } /* original bug: pw */
+#ifdef __PSP__
+    if (ST->target->gpu && gpu_rect(sx, sy, pw, ph, fx, fy, x, y)) return;
+#endif
     /* columns i whose source column is inside the sheet form one contiguous range */
     int i0 = 0, i1 = pw;
     if (!fx) { if (sx < 0) i0 = -sx; if (sx + pw > sh->w) i1 = sh->w - sx; }
@@ -234,6 +255,9 @@ void sspr6(int sx, int sy, int sw, int sh_, int dx, int dy)
     if (dy < ST->cy0) { sy += ST->cy0 - dy; h -= ST->cy0 - dy; dy = ST->cy0; }
     if (sx < 0) { w += sx; dx -= sx; sx = 0; }
     if (sy < 0) { h += sy; dy -= sy; sy = 0; }
+#ifdef __PSP__
+    if (ST->target->gpu && gpu_rect(sx, sy, w, h, 0, 0, dx, dy)) return;
+#endif
     for (int j = 0; j < h; j++) blit_run(sh->px + (sy + j) * sh->w + sx, 1, w, dx, dy + j);
 }
 
