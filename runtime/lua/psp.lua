@@ -216,12 +216,17 @@ end
 -- inter.dr draws: shells/shotgun at board.x/board.y, info+stats panel at board_x-27/board_y+32,
 -- FLOOR (mode.draw_inter) at MCW/2,board_y-19 and the footer at MCW/2,board_y+134.
 -- Draw it once per group, moving that group into place and every other group off screen.
-local function hud_pass(f, bx, by, gx, gy, mcw, cx, cy, cw, ch)
+-- lite: a pass that shows neither the shotgun group nor the stats (FLOOR, footer) skips drawing them off screen
+-- (inter.dr's `if not mode.no_shotgun` blocks hold only draw calls)
+local function hud_pass(f, bx, by, gx, gy, mcw, cx, cy, cw, ch, lite)
   local sbx, sby, sgx, sgy, smcw = board.x, board.y, board_x, board_y, MCW
   board.x, board.y, board_x, board_y, MCW = bx, by, gx, gy, mcw
+  local nsg = mode.no_shotgun
+  if lite then mode.no_shotgun = true end
   clip(cx, cy, cw, ch)
   f()
   clip()
+  mode.no_shotgun = nsg
   board.x, board.y, board_x, board_y, MCW = sbx, sby, sgx, sgy, smcw
 end
 
@@ -291,11 +296,11 @@ local function psp_inter(f)
     end
     psp_stats = NO_STATS
     -- FLOOR: right column, y 106 (souls slots sit on the board's midline above it)
-    hud_pass(f, OFF, OFF, OFF, 125, 424, 160, 104, 80, 10)
+    hud_pass(f, OFF, OFF, OFF, 125, 424, 160, 104, 80, 10, true)
     -- footer (turn / messages): right column from y 116; long messages are wrapped to the column
     local lp = lprint
     lprint = footer_lprint
-    hud_pass(f, OFF, OFF, OFF, -14, 424, 160, 114, 80, 22)
+    hud_pass(f, OFF, OFF, OFF, -14, 424, 160, 114, 80, 22, true)
     lprint = lp
     psp_stats = nil
   end
@@ -346,6 +351,7 @@ do
       if pal == npal and palt == npalt and sfillp == nsfillp then return psp_pal_rst() end
       return _pal_rst()
     end
+    psp_fast_palrst(pal_rst, npal, npalt, nsfillp)   -- dre() skips the call when it would do just this
   end
 end
 

@@ -110,9 +110,10 @@ int main(int argc, char **argv)
             skipped++; g_nskip++;
             pu += t1 - t0;
             time_turnover();
+            due = time_next_ms();   /* one clock: the limiter's (it slept to it, or is behind it) */
             continue;
         }
-        if (t1 > due + 50) due = t1;   /* hopelessly behind: resync instead of bursting */
+        if (t1 > due + 50) { due = t1; time_resync(t1 - lim); }   /* hopelessly behind: resync, don't burst */
         skipped = 0;
         if (g_trace_left > 0) host_trace("f%d draw", f);
         if (host_call_global("_draw")) { plat_fatal("Lua error in _draw (see stderr)"); return 1; }
@@ -136,10 +137,7 @@ int main(int argc, char **argv)
             pu = pd = pp = pmax = 0; ndraw = 0; last_rep = f + 1;
         }
         time_turnover();
-        if (lim) {   /* limiter slept to the frame boundary: keep 'due' on the real clock */
-            uint32_t now = plat_ticks();
-            if (due < now - 1000.0) due = now;
-        }
+        if (lim) due = time_next_ms();   /* limiter slept to the frame boundary: same clock for 'due' */
     }
     host_prof_report();
     host_shutdown();

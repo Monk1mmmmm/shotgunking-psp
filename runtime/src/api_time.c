@@ -35,6 +35,8 @@ void time_turnover(void)
     g_dt = frame / 1000.0;
 }
 
+uint32_t time_next_ms(void) { return next_ms; }
+void time_resync(uint32_t ms) { next_ms = ms; }
 static int l_t(lua_State *L) { lua_pushnumber(L, (plat_ticks() - start_ms) / 1000.0); return 1; }
 static int l_dt(lua_State *L) { lua_pushnumber(L, g_dt); return 1; }
 static int l_fst(lua_State *L) { lua_pushnumber(L, last_ms / 1000.0); return 1; }

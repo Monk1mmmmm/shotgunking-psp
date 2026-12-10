@@ -7,6 +7,9 @@
 #include "host.h"
 #include "plat.h"
 #include "gfx.h"
+#include "lstate.h"
+#include "lobject.h"
+#include "ltable.h"
 #include <string.h>
 #include <math.h>
 
@@ -18,6 +21,26 @@ static int l_psp_pal_rst(lua_State *L)
     ST->palt[0] = 1;
     ST->sfillp[1] = 1;   /* (0 << 16) | 1, as l_sfillp stores it */
     return 0;
+}
+
+/* psp_fast_palrst(wrapper, pal, palt, sfillp): psp.lua's pal_rst wrapper does psp_pal_rst() while the globals
+   pal/palt/sfillp are these natives. dre() then does the same without the Lua call (it runs ~200x a frame). */
+static const void *g_fp[4];
+static int l_psp_fast_palrst(lua_State *L)
+{
+    lua_settop(L, 4);
+    lua_createtable(L, 4, 0);                                /* anchor them */
+    for (int i = 1; i <= 4; i++) { lua_pushvalue(L, i); lua_rawseti(L, -2, i); }
+    lua_setfield(L, LUA_REGISTRYINDEX, "psp_fastpr");
+    for (int i = 0; i < 4; i++) g_fp[i] = lua_topointer(L, i + 1);
+    return 0;
+}
+static int global_is(lua_State *L, int env, const char *k, const void *p)
+{
+    lua_getfield(L, env, k);
+    int r = lua_topointer(L, -1) == p;
+    lua_pop(L, 1);
+    return r;
 }
 
 /* upe() counters: for every key "c_*" of e: n = n + (rev and 1 or -1); e[k] = n > 0 and n or nil.
@@ -178,6 +201,33 @@ static int l_add(lua_State *L)
     return 0;
 }
 
+/* draw_game's y-sort: for e in all(a) do del(ents,e) add(ents,e) end, in one pass. Entities are unique in
+   ents, so this is: every entity of ents not in a, in order, then a in order. (a holds only ents' entities.) */
+static int l_psp_zmove(lua_State *L)
+{
+    argtype(L, 1, LUA_TTABLE, "psp_zmove");
+    argtype(L, 2, LUA_TTABLE, "psp_zmove");
+    lua_settop(L, 2);
+    int na = luaL_len(L, 2);
+    if (na == 0) return 0;
+    lua_createtable(L, 0, na);                     /* 3: set of a */
+    for (int i = 1; i <= na; i++) { lua_rawgeti(L, 2, i); lua_pushboolean(L, 1); lua_rawset(L, 3); }
+    int n = luaL_len(L, 1), w = 1;
+    for (int i = 1; i <= n; i++) {
+        lua_rawgeti(L, 1, i);
+        lua_pushvalue(L, -1);
+        lua_rawget(L, 3);
+        int in = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+        if (in) { lua_pop(L, 1); continue; }
+        if (w != i) lua_rawseti(L, 1, w); else lua_pop(L, 1);
+        w++;
+    }
+    for (int i = 1; i <= na; i++, w++) { lua_rawgeti(L, 2, i); lua_rawseti(L, 1, w); }
+    for (; w <= n; w++) { lua_pushnil(L); lua_rawseti(L, 1, w); }
+    return 0;
+}
+
 /* del(ar, v): first ipairs match removed with table.remove */
 static int l_del(lua_State *L)
 {
@@ -210,11 +260,35 @@ static const char *const KEYS[] = {"t", "vx", "vy", "frict", "x", "y", "vz", "z"
     "clp", "w", "h", "fr", "ww", "hh", "dr", "clip", "spr", "pal_rst", "child_invis", "dre"};
 #define UV(k) lua_upvalueindex(k)
 static void rget(lua_State *L, int t, int k) { lua_pushvalue(L, UV(k)); lua_rawget(L, t); }
-static lua_Number rnum(lua_State *L, int t, int k) { rget(L, t, k); lua_Number v = lua_tonumber(L, -1); lua_pop(L, 1); return v; }
-static int rbool(lua_State *L, int t, int k) { rget(L, t, k); int v = lua_toboolean(L, -1); lua_pop(L, 1); return v; }
-static void rsetn(lua_State *L, int t, int k, lua_Number v) { lua_pushvalue(L, UV(k)); lua_pushnumber(L, v); lua_rawset(L, t); }
+/* Field reads/writes straight on the table's hash part (Lua 5.2 internals): ~200 entities x ~30 fields per frame
+   went through the stack API (push key, rawget, convert, pop). Same results: a field that is missing or not a
+   plain number takes the API path. The key strings are the closure's upvalues (interned, kept alive by it). */
+static TString *g_key[K_COUNT];
+static void keys_init(lua_State *L)
+{
+    if (g_key[K_T]) return;
+    for (int k = K_T; k < K_COUNT; k++) { lua_pushvalue(L, UV(k)); g_key[k] = rawtsvalue(L->top - 1); lua_pop(L, 1); }
+}
+static TValue *fslot(lua_State *L, int t, int k)
+{
+    return (TValue *)luaH_getstr(hvalue(L->ci->func + t), g_key[k]);
+}
+static lua_Number rnum(lua_State *L, int t, int k)
+{
+    const TValue *o = fslot(L, t, k);
+    if (ttisnumber(o)) return nvalue(o);
+    if (ttisnil(o)) return 0;
+    rget(L, t, k); lua_Number v = lua_tonumber(L, -1); lua_pop(L, 1); return v;
+}
+static int rbool(lua_State *L, int t, int k) { return !l_isfalse(fslot(L, t, k)); }
+static void rsetn(lua_State *L, int t, int k, lua_Number v)
+{
+    TValue *o = fslot(L, t, k);
+    if (!ttisnil(o)) { setnvalue(o, v); return; }   /* existing key: a number store needs no GC barrier */
+    lua_pushvalue(L, UV(k)); lua_pushnumber(L, v); lua_rawset(L, t);
+}
 static void gget(lua_State *L, int k) { lua_pushvalue(L, UV(k)); lua_gettable(L, UV(1)); }
-static lua_Number lmod(lua_Number a, lua_Number b) { return a - floor(a / b) * b; }
+static lua_Number fmodf_lua(lua_Number a, lua_Number b) { return a - floor(a / b) * b; }
 
 /* for v in all(tbl) do <global fn>(v, extra...) end, all() semantics as in l_foreach */
 static void each_child(lua_State *L, int tbl, int fnkey, int nextra, lua_Number ex, lua_Number ey)
@@ -244,6 +318,7 @@ static void each_child(lua_State *L, int tbl, int fnkey, int nextra, lua_Number 
 static int l_upe(lua_State *L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
+    keys_init(L);
     lua_settop(L, 1);
     const int e = 1;
     rsetn(L, e, K_T, rnum(L, e, K_T) + 1);
@@ -290,17 +365,18 @@ static int l_upe(lua_State *L)
 static int l_dre(lua_State *L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
+    keys_init(L);
     lua_settop(L, 3);
     const int e = 1;
     lua_Number t = 0;
     int have_t = 0;
     if (rbool(L, e, K_BLINK)) {
         lua_Number life = rnum(L, e, K_LIFE), blink = rnum(L, e, K_BLINK);
-        if (life < blink) { t = rnum(L, e, K_T); have_t = 1; if (lmod(t, 6) < 3) return 0; }
+        if (life < blink) { t = rnum(L, e, K_T); have_t = 1; if (fmodf_lua(t, 6) < 3) return 0; }
     }
     if (rbool(L, e, K_C_BLINK)) {
         if (!have_t) t = rnum(L, e, K_T);
-        if (lmod(t, 3) < 1) return 0;
+        if (fmodf_lua(t, 3) < 1) return 0;
     }
     if (rbool(L, e, K_INVIS)) return 0;
     lua_Number x = (lua_toboolean(L, 2) ? lua_tonumber(L, 2) : 0) + rnum(L, e, K_X) + rnum(L, e, K_DCX);
@@ -331,7 +407,10 @@ static int l_dre(lua_State *L)
     if (lua_toboolean(L, -1)) { lua_pushvalue(L, e); lua_pushnumber(L, x); lua_pushnumber(L, y); lua_call(L, 3, 0); }
     else lua_pop(L, 1);
     if (clp) { gget(L, K_CLIP); lua_call(L, 0, 0); }
-    gget(L, K_PAL_RST); lua_call(L, 0, 0);
+    gget(L, K_PAL_RST);
+    if (g_fp[0] && lua_topointer(L, -1) == g_fp[0] && global_is(L, UV(1), "pal", g_fp[1]) &&
+        global_is(L, UV(1), "palt", g_fp[2]) && global_is(L, UV(1), "sfillp", g_fp[3])) { lua_pop(L, 1); l_psp_pal_rst(L); }
+    else lua_call(L, 0, 0);
     rget(L, e, K_ENTS);
     if (lua_toboolean(L, -1) && !rbool(L, e, K_CHILD_INVIS)) each_child(L, lua_gettop(L), K_DRE, 2, x, y);
     return 0;
@@ -418,7 +497,7 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
                                    {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};

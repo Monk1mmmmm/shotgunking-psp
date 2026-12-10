@@ -28,6 +28,24 @@ return {
   { file = "code.lua", layout = true,   -- the window already exists (made for the early logo)
     old = '\t\tnewwin("Shotgun King", MCW, MCH, MSC, wmode, "scale", shader)\n',
     new = '\t\tif not (PSP and not DEV) then newwin("Shotgun King", MCW, MCH, MSC, wmode, "scale", shader) end\n' },
+  -- board squares (64 draws per frame, ~4 ms): a plain square (no glyph, hole, highlight, danger mark or
+  -- sinking animation) is just its tile; draw that and skip the rest of the checks. dre() resets the palette after.
+  { file = "code.lua",
+    old = '\t\tsq.dr=function(sq,x,y)\n\n\t\t\tlocal icl=3-sq.cl\n',
+    new = '\t\tsq.dr=function(sq,x,y)\n'
+       .. '\t\t\tif not (sq.c_deep or sq.penta or sq.waypoint or sq.flagstone or sq.hole or sq.c_was_hole or sq.show or sq.c_show '
+       .. 'or sq.selectable or (sq.highlight and not MOUSE and playing and ctrl_mode=="move") '
+       .. 'or (sq.danger[1] and (info or show_danger_zone or mode.always_show_danger or VISION)) or DEV or SHOW_DIST or SHOW_PDIST or SHOW_DANGER) then '
+       .. 'spr(sq.moat and 28+sq.cl or 30+sq.cl,x,y,1,1+3/16) return end\n'
+       .. '\n\t\t\tlocal icl=3-sq.cl\n' },
+  -- draw_game y-sort: 15 del()+add() on the ~200-entity list each drawn frame (~1.4 ms) -> one native pass
+  { file = "code.lua",
+    old = '\tfor e in all(a) do del(ents,e) add(ents,e) end\n',
+    new = '\tpsp_zmove(ents,a)\n' },
+  -- board shade pass: a Lua call to exe() for each of ~200 entities, almost all without a shade (~1 ms)
+  { file = "code.lua",
+    old = '\t\tfor e in all(ents) do exe(e.drs) end\n',
+    new = '\t\tfor e in all(ents) do local f=e.drs if f then f() end end\n' },
   -- lang.lua: the "key:N:text" pattern on every language-file line (backtracking .+ is slow on the PSP)
   { file = "code/lang.lua",
     old = 'match(s, "(.+):(%d+):(.+)")',
