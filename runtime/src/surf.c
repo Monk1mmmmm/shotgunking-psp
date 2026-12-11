@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include "surf.h"
 #include "img.h"
 #include <math.h>
@@ -103,6 +104,80 @@ void sheet_set(Surface *s)
 
 static inline void plot_s(int x, int y, uint8_t s) { gfx_sprite_px(x, y, s); }
 
+/* a clipped run of sprite pixels src[0], src[step], ... to target (tx..tx+n-1, ty). 2x buffer fast path: colours
+   through a per-run cache (sfillp without pattern -> palt -> drawpal), then whole 2x2 blocks; else per pixel */
+static void blit_run(const uint8_t *src, int step, int n, int tx, int ty)
+{
+    Surface *T = ST->target;
+    static int16_t lut[256];
+    static uint8_t seen[256];
+    static uint8_t gen;
+#ifdef __PSP__
+    if (T->gpu) {
+        if (!ST->sfillp_npat && ST->blend_identity) {   /* the GE maps colours through a CLUT of this state */
+            int bx = HX(tx), by = HY(ty), sc = HS_HALF ? 1 : 2;
+            int a = 0, b = n;                            /* keep inside the buffer */
+            if (bx < 0) a = (-bx + sc - 1) / sc;
+            if (bx + n * sc > T->hw) b = (T->hw - bx) / sc;
+            if (by < 0 || by + sc > T->hh || b <= a) { for (int i = 0; i < n; i++) plot_s(tx + i, ty, src[i * step]); return; }
+            gpu_run(src + a * step, step, b - a, bx + a * sc, by, sc);
+            return;
+        }
+        for (int i = 0; i < n; i++, src += step) plot_s(tx + i, ty, *src);
+        return;
+    }
+#endif
+    if (T->hpx && HS_HALF) {   /* half mode (1x art in the 2x buffer): one buffer pixel per sprite pixel */
+        int hx = tx + HS_AX, hy = ty + HS_AY;
+        if (hx < 0 || hy < 0 || hx + n > T->hw || hy >= T->hh) {
+            for (int i = 0; i < n; i++, src += step) plot_s(tx + i, ty, *src);
+            return;
+        }
+        if (++gen == 0) { memset(seen, 0, sizeof seen); gen = 1; }
+        const uint8_t *bl = ST->blend;
+        int ident = ST->blend_identity;
+        uint8_t *p = T->hpx + (size_t)hy * T->hw + hx;
+        for (int i = 0; i < n; i++, src += step, p++) {
+            uint8_t sc = *src;
+            int c;
+            if (seen[sc] == gen) c = lut[sc];
+            else {
+                uint32_t e = ST->sfillp[sc];
+                if (e >> 16) { c = gfx_sprite_color(tx + i, ty, sc); }
+                else { c = ST->palt[(uint8_t)e] ? -1 : ST->drawpal[(uint8_t)e]; seen[sc] = gen; lut[sc] = (int16_t)c; }
+            }
+            if (c < 0) continue;
+            *p = ident ? (uint8_t)c : bl[(*p << 8) | c];
+        }
+        return;
+    }
+    if (!T->hpx || tx < 0 || ty < 0 || 2 * (tx + n) > T->hw || 2 * ty + 2 > T->hh) {
+        for (int i = 0; i < n; i++, src += step) plot_s(tx + i, ty, *src);
+        return;
+    }
+    if (++gen == 0) { memset(seen, 0, sizeof seen); gen = 1; }
+    const uint8_t *bl = ST->blend;
+    int ident = ST->blend_identity, hw = T->hw;
+    uint8_t *p = T->hpx + (size_t)(2 * ty) * hw + 2 * tx;
+    for (int i = 0; i < n; i++, src += step, p += 2) {
+        uint8_t sc = *src;
+        int c;
+        if (seen[sc] == gen) c = lut[sc];
+        else {
+            uint32_t e = ST->sfillp[sc];
+            if (e >> 16) { c = gfx_sprite_color(tx + i, ty, sc); }      /* patterned: position dependent */
+            else { c = ST->palt[(uint8_t)e] ? -1 : ST->drawpal[(uint8_t)e]; seen[sc] = gen; lut[sc] = (int16_t)c; }
+        }
+        if (c < 0) continue;
+        uint8_t *q = p + hw;
+        if (ident) { p[0] = p[1] = q[0] = q[1] = (uint8_t)c; }
+        else {
+            p[0] = bl[(p[0] << 8) | c]; p[1] = bl[(p[1] << 8) | c];
+            q[0] = bl[(q[0] << 8) | c]; q[1] = bl[(q[1] << 8) | c];
+        }
+    }
+}
+
 /* spr 3-arg: one cell, clip clamp only */
 void spr_cell(unsigned n, int x, int y)
 {
@@ -119,14 +194,14 @@ void spr_cell(unsigned n, int x, int y)
     if (y < ST->cy0) { ph -= ST->cy0 - y; sy += ST->cy0 - y; y = ST->cy0; }
     if (x + pw > ST->cx1 + 1) pw = ST->cx1 + 1 - x;
     if (y + ph > ST->cy1 + 1) ph = ST->cy1 + 1 - y;
+#ifdef __PSP__
+    if (ST->target->gpu && gpu_rect(sx, sy, pw, ph, 0, 0, x, y)) return;
+#endif
+    int i0 = sx < 0 ? -sx : 0, i1 = sx + pw > sh->w ? sh->w - sx : pw;
     for (int j = 0; j < ph; j++) {
         int srow = sy + j;
         if (srow < 0 || srow >= sh->h) continue;
-        for (int i = 0; i < pw; i++) {
-            int scol = sx + i;
-            if (scol < 0 || scol >= sh->w) continue;
-            plot_s(x + i, y + j, sh->px[srow * sh->w + scol]);
-        }
+        if (i1 > i0) blit_run(sh->px + srow * sh->w + sx + i0, 1, i1 - i0, x + i0, y + j);
     }
 }
 
@@ -148,14 +223,19 @@ void spr_ext(unsigned n, int x, int y, double w, double h, int fx, int fy)
     if (y < ST->cy0) { ph -= ST->cy0 - y; if (!fy) sy += ST->cy0 - y; y = ST->cy0; }
     if (x + pw > ST->cx1 + 1) { if (fx) sx += (x + pw) - (ST->cx1 + 1); pw = ST->cx1 + 1 - x; }
     if (y + ph > ST->cy1 + 1) { if (fy) sy += (y + pw) - (ST->cy1 + 1); ph = ST->cy1 + 1 - y; } /* original bug: pw */
+#ifdef __PSP__
+    if (ST->target->gpu && gpu_rect(sx, sy, pw, ph, fx, fy, x, y)) return;
+#endif
+    /* columns i whose source column is inside the sheet form one contiguous range */
+    int i0 = 0, i1 = pw;
+    if (!fx) { if (sx < 0) i0 = -sx; if (sx + pw > sh->w) i1 = sh->w - sx; }
+    else { if (sx + pw > sh->w) i0 = sx + pw - sh->w; if (sx < 0) i1 = pw + sx; }
     for (int j = 0; j < ph; j++) {
         int srow = fy ? sy + ph - 1 - j : sy + j;
-        if (srow < 0 || srow >= sh->h) continue;
-        for (int i = 0; i < pw; i++) {
-            int scol = fx ? sx + pw - 1 - i : sx + i;
-            if (scol < 0 || scol >= sh->w) continue;
-            plot_s(x + i, y + j, sh->px[srow * sh->w + scol]);
-        }
+        if (srow < 0 || srow >= sh->h || i1 <= i0) continue;
+        const uint8_t *row = sh->px + srow * sh->w;
+        if (fx) blit_run(row + sx + pw - 1 - i0, -1, i1 - i0, x + i0, y + j);
+        else blit_run(row + sx + i0, 1, i1 - i0, x + i0, y + j);
     }
 }
 
@@ -175,10 +255,10 @@ void sspr6(int sx, int sy, int sw, int sh_, int dx, int dy)
     if (dy < ST->cy0) { sy += ST->cy0 - dy; h -= ST->cy0 - dy; dy = ST->cy0; }
     if (sx < 0) { w += sx; dx -= sx; sx = 0; }
     if (sy < 0) { h += sy; dy -= sy; sy = 0; }
-    for (int j = 0; j < h; j++) {
-        const uint8_t *row = sh->px + (sy + j) * sh->w + sx;
-        for (int i = 0; i < w; i++) plot_s(dx + i, dy + j, row[i]);
-    }
+#ifdef __PSP__
+    if (ST->target->gpu && gpu_rect(sx, sy, w, h, 0, 0, dx, dy)) return;
+#endif
+    for (int j = 0; j < h; j++) blit_run(sh->px + (sy + j) * sh->w + sx, 1, w, dx, dy + j);
 }
 
 void sspr8(int sx, int sy, int sw, int sh_, int dx, int dy, int dw, int dh)
@@ -208,6 +288,12 @@ void sspr8(int sx, int sy, int sw, int sh_, int dx, int dy, int dw, int dh)
         int iy = (int)fy;
         if (iy >= SH) break;
         double fx = sx + i0 * stx;
+        if (stx == 1.0 && gx == 1) {   /* unscaled columns: one run */
+            int ix0 = (int)fx, n = nx - i0;
+            if (ix0 + n > SW) n = SW - ix0;
+            if (n > 0) blit_run(sh->px + iy * SW + ix0, 1, n, dx + i0, ty);
+            continue;
+        }
         for (int i = i0; i < nx; i++, fx += stx) {
             int ix = (int)fx;
             if (ix >= SW) break;
@@ -229,6 +315,7 @@ double sin_t(double a) { return cos_t(0.25 - a); }
 
 /* inverse-mapped nearest rotated blit over the (clipped) bounding box of the rotated quad.
    GUESS-level parity: spec allows a 1-px fringe difference vs the exact 3-band raster. */
+#define ROT_MAX 128
 static void rotated_blit(int ssx, int ssy, double BW, double BH, int iw, int ih, int x, int y, double a,
                          double sx, double sy, double px, double py)
 {
@@ -251,16 +338,50 @@ static void rotated_blit(int ssx, int ssy, double BW, double BH, int iw, int ih,
     if (y1 > ST->cy1) y1 = ST->cy1;
     if (x0 < ST->cx0) x0 = ST->cx0;
     if (x1 > ST->cx1) x1 = ST->cx1;
-    for (int Y = y0; Y <= y1; Y++)
-        for (int X = x0; X <= x1; X++) {
-            double du = X - ox, dv = Y - oy;
-            int lx = (int)((c * du + s * dv) / sx + px + 0.25);
-            int ly = (int)((c * dv - s * du) / sy + py + 0.25);
+    /* lx, ly are linear in X: per row, start values in double, then 32.32 fixed-point steps (the PSP has no
+       double FPU: two soft-float divisions per pixel made a rotated 16x16 sprite cost ~1 ms) */
+    const double FX = 4294967296.0;
+    int64_t dlx = (int64_t)(c / sx * FX), dly = (int64_t)(-s / sy * FX);
+#ifdef __PSP__
+    /* GE renderer: the same texels into a small buffer, drawn as one texture (a quad per opaque run of each row)
+       instead of a GE fill per pixel */
+    if (ST->target->gpu && x1 >= x0 && y1 >= y0 && x1 - x0 < ROT_MAX && y1 - y0 < ROT_MAX) {
+        static uint8_t buf[ROT_MAX * ROT_MAX], mask[ROT_MAX * ROT_MAX];
+        int w = x1 - x0 + 1, h = y1 - y0 + 1;
+        memset(mask, 0, (size_t)w * h);
+        for (int Y = y0; Y <= y1; Y++) {
+            double du = x0 - ox, dv = Y - oy;
+            int64_t flx = (int64_t)(((c * du + s * dv) / sx + px + 0.25) * FX);
+            int64_t fly = (int64_t)(((c * dv - s * du) / sy + py + 0.25) * FX);
+            uint8_t *b = buf + (Y - y0) * w, *m = mask + (Y - y0) * w;
+            for (int X = x0; X <= x1; X++, flx += dlx, fly += dly) {
+                int lx = flx >= 0 ? (int)(flx >> 32) : -(int)((-flx) >> 32);
+                int ly = fly >= 0 ? (int)(fly >> 32) : -(int)((-fly) >> 32);
+                if (lx >= 0 && lx < iw && ly >= 0 && ly < ih) {
+                    int gxp = ssx + lx, gyp = ssy + ly;
+                    if (gxp >= 0 && gxp < sh->w && gyp >= 0 && gyp < sh->h) { b[X - x0] = sh->px[gyp * sh->w + gxp]; m[X - x0] = 1; }
+                }
+            }
+        }
+        if (gpu_rot(buf, mask, w, h, x0, y0)) return;
+        for (int Y = 0; Y < h; Y++)
+            for (int X = 0; X < w; X++) if (mask[Y * w + X]) plot_s(x0 + X, y0 + Y, buf[Y * w + X]);
+        return;
+    }
+#endif
+    for (int Y = y0; Y <= y1; Y++) {
+        double du = x0 - ox, dv = Y - oy;
+        int64_t flx = (int64_t)(((c * du + s * dv) / sx + px + 0.25) * FX);
+        int64_t fly = (int64_t)(((c * dv - s * du) / sy + py + 0.25) * FX);
+        for (int X = x0; X <= x1; X++, flx += dlx, fly += dly) {
+            int lx = flx >= 0 ? (int)(flx >> 32) : -(int)((-flx) >> 32);   /* (int) truncates toward 0 */
+            int ly = fly >= 0 ? (int)(fly >> 32) : -(int)((-fly) >> 32);
             if (lx >= 0 && lx < iw && ly >= 0 && ly < ih) {
                 int gxp = ssx + lx, gyp = ssy + ly;
                 if (gxp >= 0 && gxp < sh->w && gyp >= 0 && gyp < sh->h) plot_s(X, Y, sh->px[gyp * sh->w + gxp]);
             }
         }
+    }
 }
 
 void aspr(unsigned n, int x, int y, double a, double w, double h, double sx, double sy, double px, double py)

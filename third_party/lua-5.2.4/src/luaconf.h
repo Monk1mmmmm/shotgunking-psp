@@ -383,8 +383,15 @@
 ** ===================================================================
 */
 
+#if defined(SUGAR_LUA_FLOAT)
+/* Sugar (PSP): single-precision numbers. The PSP FPU has no doubles, so every double operation of the VM (each
+   add, compare, table index) was a soft-float library call. Floats run on the FPU. */
+#define LUA_NUMBER_FLOAT
+#define LUA_NUMBER	float
+#else
 #define LUA_NUMBER_DOUBLE
 #define LUA_NUMBER	double
+#endif
 
 /*
 @@ LUAI_UACNUMBER is the result of an 'usual argument conversion'
@@ -399,16 +406,31 @@
 @@ lua_number2str converts a number to a string.
 @@ LUAI_MAXNUMBER2STR is maximum size of previous conversion.
 */
+#if defined(SUGAR_LUA_FLOAT)
+#define LUA_NUMBER_SCAN		"%f"
+#define LUA_NUMBER_FMT		"%.7g"
+#else
 #define LUA_NUMBER_SCAN		"%lf"
 #define LUA_NUMBER_FMT		"%.14g"
+#endif
+#if defined(SUGAR_LUA_FLOAT)
+/* whole numbers print in full (a %.7g of 16777215 would be 1.677722e+07, which save files do not read back) */
+#define lua_number2str(s,n)	((n) == (float)(long)(n) && (n) < 1e9f && (n) > -1e9f ? \
+	sprintf((s), "%ld", (long)(n)) : sprintf((s), LUA_NUMBER_FMT, (double)(n)))
+#else
 #define lua_number2str(s,n)	sprintf((s), LUA_NUMBER_FMT, (n))
+#endif
 #define LUAI_MAXNUMBER2STR	32 /* 16 digits, sign, point, and \0 */
 
 
 /*
 @@ l_mathop allows the addition of an 'l' or 'f' to all math operations
 */
+#if defined(SUGAR_LUA_FLOAT)
+#define l_mathop(x)		(x##f)
+#else
 #define l_mathop(x)		(x)
+#endif
 
 
 /*
@@ -419,7 +441,21 @@
 ** systems, you can leave 'lua_strx2number' undefined and Lua will
 ** provide its own implementation.
 */
+#if defined(SUGAR_LUA_FLOAT)
+#define lua_str2number(s,p)	strtof((s), (p))
+/* number -> int rounds to nearest, ties to even, as the double build's IEEE trick did (a cast would truncate) */
+#if defined(__psp__) || defined(__mips__)
+#define lua_number2int(i,n)	{ float f_ = (n); int i_; \
+    __asm__ ("cvt.w.s %1, %1\n\tmfc1 %0, %1" : "=r"(i_), "+f"(f_)); (i) = i_; }
+#else
+#include <math.h>
+#define lua_number2int(i,n)	((i) = (int)lrintf(n))
+#endif
+#define lua_number2integer(i,n)	lua_number2int(i, n)
+#define luai_hashnum(i,n)	{ union { float f; int i; } c_; c_.f = (n) + 1.0f; (i) = c_.i; }
+#else
 #define lua_str2number(s,p)	strtod((s), (p))
+#endif
 
 #if defined(LUA_USE_STRTODHEX)
 #define lua_strx2number(s,p)	strtod((s), (p))

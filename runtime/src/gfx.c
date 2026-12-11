@@ -1,5 +1,8 @@
 /* Sugar graphics core. Every algorithm follows docs/api/graphics.md (section refs in comments). */
 #include "gfx.h"
+#ifdef __PSP__
+#include <malloc.h>
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,11 +22,23 @@ static const uint32_t BOOT_PAL[34] = {
     0x07ffff, 0x00ffff, 0x1fff6b, 0xffff00, 0xffaa01, 0xff7690, 0xff84ff, 0xccfcff, 0x84ffff,
     0x83ffff, 0xcdffa3, 0xfffa80, 0xffd8a1, 0xffcdfc, 0xffdbff, 0xffffff};
 
+/* pixel buffers: 64-byte aligned on PSP so the GE can read them as textures */
+static uint8_t *px_alloc(size_t n)
+{
+#ifdef __PSP__
+    uint8_t *p = memalign(64, n);
+    if (p) memset(p, 0, n);
+    return p;
+#else
+    return calloc(n, 1);
+#endif
+}
+
 Surface *surf_new(int w, int h)
 {
     Surface *s = calloc(1, sizeof *s);
     s->w = w; s->h = h;
-    s->px = calloc((size_t)(w > 0 ? w : 1) * (size_t)(h > 0 ? h : 1), 1);
+    s->px = px_alloc((size_t)(w > 0 ? w : 1) * (size_t)(h > 0 ? h : 1));
     return s;
 }
 
@@ -40,7 +55,7 @@ void surf_enable_hires(Surface *s)
 {
     free(s->hpx);
     s->hw = 2 * s->w; s->hh = 2 * s->h;
-    s->hpx = calloc((size_t)s->hw * s->hh, 1);
+    s->hpx = px_alloc((size_t)s->hw * s->hh);
 }
 
 /* half mode: anchor (target coords) keeps its 2x position, everything else is drawn 1:1 around it.
@@ -49,6 +64,7 @@ void surf_enable_hires(Surface *s)
 static int g_saved_clip[4];
 void gfx_half(int on, int ax, int ay)
 {
+    if (on && !ST->target->hpx) return;   /* native screen (no 2x buffer): psp_half() is a no-op */
     if (on && !HS_HALF) {
         g_saved_clip[0] = ST->cx0; g_saved_clip[1] = ST->cx1; g_saved_clip[2] = ST->cy0; g_saved_clip[3] = ST->cy1;
         ST->cx0 = ST->cy0 = -4096; ST->cx1 = ST->cy1 = 8192;
@@ -86,17 +102,21 @@ void gfx_pal_reset(void)
 {
     for (int i = 0; i < 256; i++) { DISP_PAL[i] = (uint8_t)i; ST->drawpal[i] = (uint8_t)i; ST->palt[i] = 0; }
     ST->palt[0] = 1;
+    ST->pal_ver++;
 }
 
 void gfx_blend_reset(void)
 {
     for (int i = 0; i < 65536; i++) ST->blend[i] = (uint8_t)i;
     ST->blend_identity = 1;
+    ST->blend_nonid = 0;
 }
 
 void gfx_sfillp_reset(void)
 {
     for (int i = 0; i < 256; i++) ST->sfillp[i] = (uint32_t)i;
+    ST->sfillp_npat = 0;
+    ST->pal_ver++;
 }
 
 void gfx_set_color(int pair)
@@ -107,6 +127,9 @@ void gfx_set_color(int pair)
 
 void gfx_set_target(Surface *s)
 {
+#ifdef __PSP__
+    gpu_target_changed(s);
+#endif
     ST->target = s;
     ST->cx0 = 0; ST->cy0 = 0;
     ST->cx1 = s->w - 1; ST->cy1 = s->h - 1;
@@ -151,6 +174,17 @@ void gfx_hline(int y, int x0, int x1)
     if (x0 > x1) return;
     if (ST->fillp == 0 && ST->blend_identity) {
         Surface *T = ST->target;
+#ifdef __PSP__
+        if (T->gpu) {
+            int a = HX(x0), b = HX(x1 + 1), ya = HY(y), yb = HY(y + 1);
+            if (a < 0) a = 0;
+            if (b > T->hw) b = T->hw;
+            if (ya < 0) ya = 0;
+            if (yb > T->hh) yb = T->hh;
+            if (b > a && yb > ya) gpu_fill(a, ya, b, yb, ST->drawpal[ST->col1]);
+            return;
+        }
+#endif
         if (T->hpx) {
             int a = HX(x0), b = HX(x1 + 1);
             if (a < 0) a = 0;
@@ -160,6 +194,23 @@ void gfx_hline(int y, int x0, int x1)
             return;
         }
         memset(&T->px[y * T->w + x0], ST->drawpal[ST->col1], (size_t)(x1 - x0 + 1));
+        return;
+    }
+    Surface *T = ST->target;
+    if (T->hpx && !T->gpu && !HS_HALF && x0 >= 0 && y >= 0 && 2 * (x1 + 1) <= T->hw && 2 * y + 2 <= T->hh) {
+        /* 2x buffer, fill pattern and/or blend: same colours as gfx_plot, written as 2x2 blocks in one loop */
+        const uint8_t *bl = ST->blend;
+        int pat = (ST->fillp >> ((y & 3) << 2)) & 15, two = ST->fillp_twocolor;
+        uint8_t c1 = ST->drawpal[ST->col1], c2 = ST->drawpal[ST->col2];
+        uint8_t *p = T->hpx + (size_t)(2 * y) * T->hw + 2 * x0;
+        int hw = T->hw;
+        for (int x = x0; x <= x1; x++, p += 2) {
+            uint8_t c;
+            if ((pat >> (x & 3)) & 1) { if (!two) continue; c = c2; } else c = c1;
+            uint8_t *q = p + hw;
+            p[0] = bl[(p[0] << 8) | c]; p[1] = bl[(p[1] << 8) | c];
+            q[0] = bl[(q[0] << 8) | c]; q[1] = bl[(q[1] << 8) | c];
+        }
         return;
     }
     for (int x = x0; x <= x1; x++) gfx_plot(x, y);
@@ -177,6 +228,9 @@ void gfx_vline(int x, int y0, int y1)
 void gfx_cls(int c)
 {
     Surface *T = ST->target;
+#ifdef __PSP__
+    if (T->gpu) gpu_clear(c & 0xff); else
+#endif
     if (T->hpx) memset(T->hpx, c & 0xff, (size_t)T->hw * T->hh);
     memset(T->px, c & 0xff, (size_t)T->w * T->h);
 }
@@ -190,6 +244,9 @@ int gfx_pget(int x, int y)
     Surface *T = ST->target;
     if (T->hpx) {
         int hx = HX(x), hy = HY(y);
+#ifdef __PSP__
+        if (T->gpu) return (hx >= 0 && hx < T->hw && hy >= 0 && hy < T->hh) ? gpu_get(hx, hy) : 0;
+#endif
         return (hx >= 0 && hx < T->hw && hy >= 0 && hy < T->hh) ? T->hpx[hy * T->hw + hx] : 0;
     }
     return T->px[y * T->w + x];

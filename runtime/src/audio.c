@@ -1,6 +1,7 @@
 /* Mixer + sample registry. Spec: docs/api/input_audio.md 2.1. OGG is streamed (stb_vorbis) per voice so the same code
  * fits the PSP's RAM; WAV is kept as source PCM (mono stays mono). Crossfade time uses the mixer's own sample clock. */
 #include "audio.h"
+#include "host.h"
 #include "vfs.h"
 #include <math.h>
 #include <stdio.h>
@@ -8,7 +9,6 @@
 #include <string.h>
 
 #define STB_VORBIS_NO_PUSHDATA_API
-#define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_HEADER_ONLY
 #include "../../third_party/stb/stb_vorbis.c"
 
@@ -63,7 +63,7 @@ static uint32_t now_ms(void) { return (uint32_t)(g_clock * 1000 / (uint64_t)g_ra
 
 static void voice_close(Voice *v)
 {
-    if (v->v) stb_vorbis_close(v->v);
+    if (v->v) stb_vorbis_close(v->v);   /* closes the FILE* of a streamed track too */
     v->v = NULL; v->s = NULL; v->pos = 0; v->bstart = v->bn = 0;
 }
 
@@ -72,13 +72,55 @@ static void voice_open(Voice *v, Sample *s, uint32_t frame)
     voice_close(v);
     v->s = s;
     v->pos = (uint64_t)frame << 32;
-    if (s && s->ogg) {
-        int err;
-        v->v = stb_vorbis_open_memory(s->ogg, (int)s->ogglen, &err, NULL);
+    if (s && s->adpcm) { v->bstart = 0; v->bn = 0; return; }
+    if (s && (s->ogg || s->oggpath)) {
+        int err = 0;
+        if (s->oggpath) {
+            uint32_t len = 0;
+            FILE *f = s->oggpak ? vfs_open_section(s->oggpath, &len, NULL, NULL) : fopen(s->oggpath, "rb");
+            if (f) {
+                setvbuf(f, NULL, _IOFBF, 32768);   /* few, large memory-stick reads */
+                v->v = s->oggpak ? stb_vorbis_open_file_section(f, 1, &err, NULL, len) : stb_vorbis_open_file(f, 1, &err, NULL);
+                if (!v->v) fclose(f);
+            }
+        } else v->v = stb_vorbis_open_memory(s->ogg, (int)s->ogglen, &err, NULL);
         if (!v->v) { fprintf(stderr, "[audio] ogg open failed for '%s' (%d)\n", s->name, err); v->s = NULL; return; }
         if (frame) stb_vorbis_seek(v->v, frame);
         v->bstart = frame; v->bn = 0;
     }
+}
+
+/* IMA ADPCM, mono: 4-byte block header (s16 first sample, u8 step index, pad) then nibbles, low first */
+static const int16_t ima_step[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60,
+    66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
+    724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871,
+    5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
+    29794, 32767};
+static const int8_t ima_idx[16] = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+static uint32_t adpcm_block(const Sample *s, uint32_t blk, int16_t *out)
+{
+    size_t o = (size_t)blk * s->balign;
+    if (o + 4 > s->adpcmlen) return 0;
+    const uint8_t *p = s->adpcm + o, *end = s->adpcm + (o + s->balign > s->adpcmlen ? s->adpcmlen : o + s->balign);
+    int pred = (int16_t)(p[0] | p[1] << 8), idx = p[2] > 88 ? 88 : p[2];
+    uint32_t n = 0;
+    out[n++] = (int16_t)pred;
+    for (p += 4; p < end; p++) {
+        for (int h = 0; h < 2; h++) {
+            int nib = h ? *p >> 4 : *p & 15, st = ima_step[idx], d = st >> 3;
+            if (nib & 4) d += st;
+            if (nib & 2) d += st >> 1;
+            if (nib & 1) d += st >> 2;
+            pred += (nib & 8) ? -d : d;
+            if (pred > 32767) pred = 32767;
+            if (pred < -32768) pred = -32768;
+            idx += ima_idx[nib];
+            if (idx < 0) idx = 0;
+            if (idx > 88) idx = 88;
+            out[n++] = (int16_t)pred;
+        }
+    }
+    return n;
 }
 
 /* frame idx -> l,r; returns 0 past end */
@@ -86,6 +128,15 @@ static int voice_frame(Voice *v, uint32_t idx, int *l, int *r)
 {
     Sample *s = v->s;
     if (idx >= s->frames) return 0;
+    if (s->adpcm) {
+        if (idx < v->bstart || idx >= v->bstart + v->bn) {
+            v->bstart = idx / s->spb * s->spb;
+            v->bn = adpcm_block(s, idx / s->spb, v->buf);
+            if (idx >= v->bstart + v->bn) return 0;
+        }
+        *l = *r = v->buf[idx - v->bstart];
+        return 1;
+    }
     if (s->pcm) {
         if (s->chans == 1) *l = *r = s->pcm[idx];
         else { *l = s->pcm[idx * 2]; *r = s->pcm[idx * 2 + 1]; }
@@ -110,7 +161,7 @@ static void voice_end(Chan *c, Voice *v, int use_queue)
     if (!c->is_music) { voice_close(v); return; }
     if (use_queue && c->queued) { Sample *q = c->queued; c->queued = NULL; voice_open(v, q, 0); return; }
     if (c->loop) {
-        if (v->s->ogg) voice_open(v, v->s, 0); else v->pos = 0;
+        if (v->s->ogg || v->s->oggpath) voice_open(v, v->s, 0); else v->pos = 0;
         return;
     }
     voice_close(v);
@@ -194,6 +245,36 @@ void audio_init(int out_rate)
 int audio_rate(void) { return g_rate; }
 
 /* ---------- loading ---------- */
+/* IMA ADPCM mono WAV (tools/package_psp.py): keep the blocks; returns 1 if taken */
+static int load_adpcm(Sample *s, uint8_t *d, size_t n)
+{
+    if (n < 12 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4)) return 0;
+    int fmt = 0, ch = 0; uint32_t rate = 0, balign = 0; const uint8_t *data = NULL; uint32_t dlen = 0, fact = 0;
+    for (size_t o = 12; o + 8 <= n;) {
+        uint32_t len = d[o + 4] | d[o + 5] << 8 | d[o + 6] << 16 | (uint32_t)d[o + 7] << 24;
+        const uint8_t *p = d + o + 8;
+        if (!memcmp(d + o, "fmt ", 4) && len >= 16) {
+            fmt = p[0] | p[1] << 8; ch = p[2] | p[3] << 8;
+            rate = p[4] | p[5] << 8 | p[6] << 16 | (uint32_t)p[7] << 24;
+            balign = p[12] | p[13] << 8;
+        } else if (!memcmp(d + o, "fact", 4) && len >= 4) fact = p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+        else if (!memcmp(d + o, "data", 4)) { data = p; dlen = len; if (o + 8 + len > n) dlen = (uint32_t)(n - o - 8); }
+        o += 8 + len + (len & 1);
+    }
+    if (fmt != 0x11 || ch != 1 || !data || balign < 8) return 0;
+    s->spb = 1 + (balign - 4) * 2;
+    if (s->spb > SBUF * 2) return 0;
+    s->balign = balign;
+    s->adpcm = malloc(dlen ? dlen : 1);
+    memcpy(s->adpcm, data, dlen);
+    s->adpcmlen = dlen;
+    s->rate = rate; s->chans = 1;
+    uint32_t nb = dlen / balign, tail = dlen % balign;
+    s->frames = nb * s->spb + (tail > 4 ? 1 + (tail - 4) * 2 : 0);
+    if (fact && fact < s->frames) s->frames = fact;
+    return 1;
+}
+
 static int16_t *load_wav(const uint8_t *d, size_t n, uint32_t *rate, uint32_t *frames, int *chans)
 {
     if (n < 12 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4)) return NULL;
@@ -238,7 +319,7 @@ static void stop_users(Sample *s)
     }
 }
 
-static void sample_free(Sample *s) { free(s->pcm); free(s->ogg); free(s); }
+static void sample_free(Sample *s) { free(s->pcm); free(s->ogg); free(s->oggpath); free(s->adpcm); free(s); }
 
 int audio_delete(int music, const char *name)
 {
@@ -260,13 +341,41 @@ static uint8_t vol_byte(double v) { return v <= 0 ? 0 : v >= 1 ? 128 : (uint8_t)
 Sample *audio_load(int music, const char *name, const char *path, double vol)
 {
     size_t n;
-    uint8_t *d = vfs_read(path, &n);
-    if (!d) d = vfs_read_root(path, &n);
-    if (!d) { fprintf(stderr, "[warn] Couldn't load audio '%s'\n", path); return NULL; }
     Sample *s = calloc(1, sizeof *s);
     snprintf(s->name, sizeof s->name, "%s", name);
     s->music = music;
     s->vol = vol_byte(vol);
+    size_t pl = strlen(path);
+    if (pl > 4 && !strcmp(path + pl - 4, ".ogg")) {
+        /* stream from disk: only the decoder state of playing voices is in RAM */
+        uint32_t len = 0, x0 = 0, x1 = 0;
+        FILE *f = vfs_open_section(path, &len, &x0, &x1);
+        if (f && x0 && x1) {   /* pack index knows the length: nothing to open now */
+            fclose(f);
+            s->frames = x0; s->rate = x1 & 0xffffff; s->chans = 2;
+            s->oggpak = 1;
+            s->oggpath = strdup(path);
+            goto loaded;
+        }
+        if (!f) { const char *hp = vfs_exists(path) ? vfs_host_path(path) : vfs_root_rpath(path); f = fopen(hp, "rb"); len = 0; }
+        int err = 0;
+        stb_vorbis *v = NULL;
+        if (f) v = len ? stb_vorbis_open_file_section(f, 1, &err, NULL, len) : stb_vorbis_open_file(f, 1, &err, NULL);
+        if (v) {
+            stb_vorbis_info inf = stb_vorbis_get_info(v);
+            s->rate = inf.sample_rate; s->chans = 2;
+            s->frames = stb_vorbis_stream_length_in_samples(v);
+            stb_vorbis_close(v);
+            s->oggpak = len != 0;
+            s->oggpath = strdup(s->oggpak ? path : (vfs_exists(path) ? vfs_host_path(path) : vfs_root_rpath(path)));
+            goto loaded;
+        }
+        if (f && !v) fclose(f);
+    }
+    uint8_t *d = vfs_read(path, &n);
+    if (!d) d = vfs_read_root(path, &n);
+    if (!d) { fprintf(stderr, "[warn] Couldn't load audio '%s'\n", path); free(s); return NULL; }
+    if (load_adpcm(s, d, n)) { free(d); goto loaded; }
     if (n >= 4 && !memcmp(d, "OggS", 4)) {
         int err;
         stb_vorbis *v = stb_vorbis_open_memory(d, (int)n, &err, NULL);
@@ -281,6 +390,7 @@ Sample *audio_load(int music, const char *name, const char *path, double vol)
         free(d);
         if (!s->pcm) { fprintf(stderr, "[warn] unsupported audio '%s'\n", path); free(s); return NULL; }
     }
+loaded:
     s->step = (uint32_t)((uint64_t)65536 * s->rate / (uint64_t)g_rate);
     audio_lock();
     Sample *old = NULL; int slot = -1;
@@ -350,6 +460,8 @@ static uint32_t voice_index(Voice *v) { return v->s ? (uint32_t)(v->pos >> 32) :
 
 int audio_music(Sample *s, int ch, int loop, double fade, int sync, double start)
 {
+    host_trace_arm("music");
+    host_trace("music %s ch%d fade %d", s ? s->name : "-", ch, (int)fade);
     audio_lock();
     if (ch < 0 || ch >= AUD_CHANNELS) ch = pick_channel();
     if (ch < 0) { audio_unlock(); return -1; }

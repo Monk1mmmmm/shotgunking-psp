@@ -1,0 +1,321 @@
+-- PSP source patches (port code): plain-text replacements applied to game files as they load (host.c
+-- apply_src_patches). Only hot spots that a wrapper in psp.lua cannot reach. Each `old` must match exactly once;
+-- a missing anchor is reported as "[srcpatch] ... skipped" and the game runs unpatched there.
+return {
+  -- upe(): the "c_*" counter pass walked every field of every entity with a sub() call per field
+  -- (~5000 calls/frame on the board). psp_counters does the same walk natively.
+  { file = "code.lua",
+    old = 'for v,n in pairs(e) do\tif sub(v,1,2)=="c_" then\n\t\tn=n+(e.rev_c and 1 or -1)\n\t\te[v]= n>0 and n or nil\n\n\tend end',
+    new = 'psp_counters(e, e.rev_c)' },
+  -- mk_but upd (~70 buttons on the board, every frame): force_aim read once per frame (psp.lua), and while the
+  -- cursor is still, a button the cursor is not over re-checks its hover box every 4th frame only
+  { file = "code.lua",
+    old = '\t\tif btn"force_aim" then return end\n\t\tif cancel_but then return end\n',
+    new = '\t\tif psp_force_aim then return end\n\t\tif cancel_but then return end\n'
+       .. '\t\tif psp_still and not inside and (psp_fc + (e.psp_k or 0)) % 4 ~= 0 then return end\n' },
+  -- boot: the 3.5 s publisher intro can be skipped with X, O or Start after its first half second
+  { file = "../../punkcake/punkcake_intro.lua", layout = true,
+    old = '  while t() < startt + 3.5 do\n',
+    new = '  while t() < startt + 3.5 and not (PSP and t() > startt + .5 and (btn"c:a" or btn"c:b" or btn"c:start")) do\n' },
+  -- boot: the publisher logo plays first thing in _init (once the palette is up) instead of after ~1.5 s of
+  -- sound, picture, font, language and save loading; the loading animation then covers that load
+  { file = "code.lua", layout = true,
+    old = '\tpalette("assets/gfx/gfx.png")\n\tlogs={}\n',
+    new = '\tpalette("assets/gfx/gfx.png")\n\tlogs={}\n\tif PSP and not DEV then newwin("Shotgun King", MCW, MCH, MSC, "fullscreen", "scale") winspec("screen", MCW*2, MCH*2) punkcake_intro() winspec("screen", MCW, MCH) psp_loading() end\n' },
+  { file = "code.lua", layout = true,
+    old = '\t\twinspec("screen", MCW*2, MCH*2)\n\t\tpunkcake_intro()\n',
+    new = '\t\tif not PSP then winspec("screen", MCW*2, MCH*2) punkcake_intro() end\n' },
+  { file = "code.lua", layout = true,   -- the window already exists (made for the early logo)
+    old = '\t\tnewwin("Shotgun King", MCW, MCH, MSC, wmode, "scale", shader)\n',
+    new = '\t\tif not (PSP and not DEV) then newwin("Shotgun King", MCW, MCH, MSC, wmode, "scale", shader) end\n' },
+  -- board squares (64 draws per frame, ~4 ms): a plain square (no glyph, hole, highlight, danger mark or
+  -- sinking animation) is just its tile; draw that and skip the rest of the checks. dre() resets the palette after.
+  -- The checks on globals are made once per drawn frame (psp.lua draw_game: psp_sqg / psp_sqhl / psp_sqdz).
+  { file = "code.lua",
+    old = '\t\tsq.dr=function(sq,x,y)\n\n\t\t\tlocal icl=3-sq.cl\n',
+    new = '\t\tsq.dr=function(sq,x,y)\n'
+       .. '\t\t\tif not (psp_sqg or sq.c_deep or sq.penta or sq.waypoint or sq.flagstone or sq.hole or sq.c_was_hole or sq.show or sq.c_show '
+       .. 'or sq.selectable or (psp_sqhl and sq.highlight) or (psp_sqdz and sq.danger[1])) then '
+       .. 'if not psp_bc_on then spr(sq.moat and 28+sq.cl or 30+sq.cl,x,y,1,1+3/16) end return end\n'
+       .. '\n\t\t\tlocal icl=3-sq.cl\n' },
+  -- draw_game y-sort: 15 del()+add() on the ~200-entity list each drawn frame (~1.4 ms) -> one native pass
+  { file = "code.lua",
+    old = '\tfor e in all(a) do del(ents,e) add(ents,e) end\n',
+    new = '\tpsp_zmove(ents,a)\n' },
+  -- board shade pass: a Lua call to exe() for each of ~200 entities, almost all without a shade (~1 ms)
+  { file = "code.lua",
+    old = '\t\tfor e in all(ents) do exe(e.drs) end\n',
+    new = '\t\tfor e in all(ents) do local f=e.drs if f then f() end end\n' },
+  -- prerendered checkerboard: an entity drawn just before the squares copies the board's tiles in one go
+  -- (api_port.c psp_board_cache); squares then skip their own tile (a plain square draws nothing)
+  { file = "code.lua",
+    old = '\t-- SQUARES\t\n\tlocal tempo=60\n\tsquares={}\t\n',
+    new = '\t-- SQUARES\t\n\tlocal tempo=60\n\tsquares={}\t\n'
+       .. '\tif PSP and psp_board_cache then local bc=mke() bc.dp=DP_BOARD bc.dr=function() psp_bc_on=psp_board_cache(squares) psp_sq_hide(squares,psp_bc_on) end end\n' },
+  { file = "code.lua",   -- with the copy on, a square's own tile stops at 16 rows (the next square covers the rest)
+    old = '\t\t\tspr(fr,x,y,1,1+3/16)\n',
+    new = '\t\t\tspr(fr,x,y,1,(psp_bc_on and sq.py<ymax-1) and 1 or 1+3/16)\n' },
+  -- lang.lua: the "key:N:text" pattern on every language-file line (backtracking .+ is slow on the PSP)
+  { file = "code/lang.lua",
+    old = 'match(s, "(.+):(%d+):(.+)")',
+    new = 'psp_match_kdp(s)', all = true },
+
+  -- ---------------------------------------------------------------- layout (kept under SUGAR_NOFAST)
+  -- story vignettes at 2x (240x136): picture and text moved up so 6-7 text lines fit under the 64-px picture
+  { file = "code/menu.lua", layout = true,
+    old = '\t\tlocal y=16\n\t\trectfill(x,y,x+vw-1,y+vh-1,5)',
+    new = '\t\tlocal y=PSP and 6 or 16\n\t\trectfill(x,y,x+vw-1,y+vh-1,5)' },
+  { file = "code/menu.lua", layout = true,
+    old = 'local cy=96--e.t/10', new = 'local cy=PSP and 76 or 96' },
+  -- info mode: card hint buttons match the 1x cards in their slots (12x16 game px); frame drawn at 1x
+  { file = "code.lua", layout = true,
+    old = 'local c=mk_hint_but(sl.x,sl.y,24,32,desc,{4,3})',
+    new = 'local c=mk_hint_but(sl.x,sl.y,PSP and 12 or 24,PSP and 16 or 32,desc,{4,3})' },
+  { file = "code.lua", layout = true,
+    old = '\n\t\t\t\trect(x, y - 1, x + 22, y + 29, 5)\n',
+    new = '\n\t\t\t\tif PSP then psp_half(x, y) end rect(x, y - 1, x + 22, y + 29, 5) if PSP then psp_half() end\n' },
+  -- ... and the virtual mouse lands inside them
+  { file = "code/gamepad.lua", layout = true,
+    old = '\t\tif mMenu.x < 149 then\n\t\t\tmx = mx + 21',
+    new = '\t\tif mMenu.x < 149 then\n\t\t\tmx = mx + (PSP and 10 or 21)' },
+  -- title screen: one 240x136 window (x 20..260) holds the king, the logo (moved left, psp.lua) and the menu;
+  -- "press start" sits under the logo, version text moves into the window, the Discord link goes away
+  { file = "code/menu.lua", layout = true,
+    old = '\t\t\trectfill(244-w/2-3,116-2,244+w/2+3,116+6,1)\n\t\t\tlprint(txt,244-w/2,116,5)',
+    new = '\t\t\tlocal cx, cy = PSP and 187 or 244, PSP and 112 or 116\n'
+       .. '\t\t\trectfill(cx-w/2-3,cy-2,cx+w/2+3,cy+6,1)\n\t\t\tlprint(txt,cx-w/2,cy,5)' },
+  { file = "code/menu.lua", layout = true,
+    old = 'lprint(s,1,1,2)', new = 'lprint(s,PSP and 22 or 1,PSP and 2 or 1,2)' },
+  { file = "code/menu.lua", layout = true,
+    old = 'local discord=mk_but(1, 9,', new = 'local discord=mk_but(PSP and -999 or 1, 9,' },
+  -- title menu grid (3 per row): left/right step one item, up/down a row
+  { file = "code/gamepad.lua", layout = true,
+    old = '\t\tif ingameover then\n',
+    new = '\t\tlocal psp_grid = PSP and psp_grid_menu and menu == psp_grid_menu\n\t\tif ingameover or psp_grid then\n' },
+  { file = "code/gamepad.lua", layout = true,
+    old = 'if btnrp("leftStickY+") then selectedOption = selectedOption + 1\n\t\telseif btnrp("leftStickY-") then selectedOption = selectedOption - 1 end',
+    new = 'if btnrp("leftStickY+") then selectedOption = selectedOption + (psp_grid and 3 or 1)\n'
+       .. '\t\telseif btnrp("leftStickY-") then selectedOption = selectedOption - (psp_grid and 3 or 1) end' },
+  -- rank select inside the title window (x 20..260, y 0..136): column at x 190, Start and Back side by side
+  { file = "code/menu.lua", layout = true,
+    old = '\tlocal bx=240\n', new = '\tlocal bx=PSP and 186 or 240\n' },
+  { file = "code/menu.lua", layout = true,
+    old = '\tlocal y=(MCH-th)/2\n\tlocal wt=0\n\tfor e in all(elements) do\n\t\te.y=y+MCH\n',
+    new = '\tif PSP then th = psp_rank_layout(elements, ec) end\n'
+       .. '\tlocal y=((PSP and 136 or MCH)-th)/2\n\tlocal wt=0\n\tfor e in all(elements) do\n'
+       .. '\t\tif e.psp_side then y=y-e.ph-ec end\n\t\te.y=y+MCH\n' },
+  -- board 4 px higher than the desktop's (MCH-h)/2+4 so the whole board and its bottom band fit 136 px
+  { file = "code.lua", layout = true, all = true,
+    old = 'board_y=(MCH-ymax*SQ)/2+4--+8', new = 'board_y=(MCH-ymax*SQ)/2+(PSP and 0 or 4)--+8' },
+  -- souls slots: two per row in the right column instead of one tall stack (keeps FLOOR and the rank badge clear)
+  { file = "code.lua", layout = true, all = true,
+    old = 'mvt(sl,sl.x,board.y+ymax*8+i*32-#souls*16,30)',
+    new = 'if PSP then mvt(sl,psp_soul_pos(i,#souls)) else mvt(sl,sl.x,board.y+ymax*8+i*32-#souls*16,30) end' },
+  -- credits: panel centred in the title window (x 20..260) instead of the 320-wide screen's right half
+  { file = "code/menu.lua", layout = true,
+    old = '\tlocal e=mke(0,230,14)\n', new = '\tlocal e=mke(0,PSP and 140 or 230,14)\n' },
+  { file = "code/menu.lua", layout = true, all = true,
+    old = '(MCW/2-10)+(MCW/2-w)/2', new = '(PSP and 60 or MCW/2-10)+(MCW/2-w)/2' },
+  { file = "code/menu.lua", layout = true,
+    old = '\tlocal x,y=MCW-35,MCH-20\n', new = '\tlocal x,y=PSP and 222 or MCW-35,PSP and 122 or MCH-20\n' },
+  -- the "info" prompt over the first card slot: on the PSP the cards start at the top (it covered slot 1)
+  { file = "code.lua", layout = true,
+    old = '\t\t\tdraw_button("info",x-2,y-2)\n', new = '\t\t\tif not PSP then draw_button("info",x-2,y-2) end\n' },
+  -- in-game buttons (card picks, level-up, shop...): D-pad snapping as in ftl-psp (psp.lua psp_snap): neighbours
+  -- beside the current button first, then the nearest in a cone. Sets dx,dy to 0 so the original pick is skipped.
+  { file = "code/gamepad.lua", layout = true,
+    old = '\tif sel and abs(dx)+abs(dy)>0 then\n\t\tlocal a={}\n',
+    new = '\tif PSP and sel and abs(dx)+abs(dy)>0 then\n'
+       .. '\t\tlocal sl=psp_snap(buts,sel,dx,dy)\n'
+       .. '\t\tif sl and sl~=sel then sel=sl pad_cursor.sel=sel if sel.b.pad_cursor then sfx("tic") end end\n'
+       .. '\t\tdx,dy=0,0\n\tend\n'
+       .. '\tif sel and abs(dx)+abs(dy)>0 then\n\t\tlocal a={}\n' },
+  -- title menus (menu_ctrl): items side by side (START / BACK under the rank panel) are steps of the up/down list
+  -- only; on the PSP left/right also moves to the item beside the current one on the same row
+  { file = "code/gamepad.lua", layout = true,
+    old = '\tlocal skip_ctrl=false\n\trepeat\n',
+    new = '\tlocal skip_ctrl=false\n'
+       .. '\tif PSP and not ingameover and not selectedButton.isRankPan and not selectedButton.slider and not selectedButton.opt then\n'
+       .. '\t\tlocal d=btnrp("leftStickX+") and 1 or btnrp("leftStickX-") and -1 or 0\n'
+       .. '\t\tlocal nb=d~=0 and menu[selectedOption+1+d]\n'
+       .. '\t\tif nb and not nb.skip and nb.y and abs(nb.y-selectedButton.y)<4 and (nb.x-selectedButton.x)*d>0 then\n'
+       .. '\t\t\tselectedOption=selectedOption+d sfx("tic",.5)\n\t\tend\n\tend\n'
+       .. '\trepeat\n' },
+  -- title: Start/X opens the menu after half a second instead of only after the 4 s entrance animation
+  { file = "code/menu.lua", layout = true,
+    old = 'if intro and mcl and bg.t>240 then', new = 'if intro and mcl and bg.t>(PSP and 30 or 240) then' },
+  -- codex at 2x on the 240x136 screen: 5 card columns, detail panel to their right
+  { file = "code/codex.lua", layout = true,
+    old = '\tlocal xmax=8\n', new = '\tlocal xmax=PSP and 5 or 8\n' },
+  -- ... the achievements tab then overlaps the fireplace picture: draw it as the picture's child, on top
+  { file = "code/codex.lua", layout = true,
+    old = 'add_child(bg,achb)',
+    new = 'if PSP then achb.x,achb.y=achb.x-pan_bg.x,achb.y-pan_bg.y add_child(pan_bg,achb) else add_child(bg,achb) end' },
+  -- enemy turn (the lag spike after each move): trace_heros_dists runs the same breadth-first search 7 to 8 times
+  -- and trace_piece_dist once per enemy, through closures that build a table per square and dsq calls per step.
+  -- psp_hdist (api_port.c) does the search natively with the same neighbour rules; the Lua stays as the fallback.
+  { file = "code.lua",
+    old = 'trace_hdist("wdist",{hsq},gnx)',
+    new = 'if not psp_hdist("wdist",{hsq},1,nil) then trace_hdist("wdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("rdist",{hsq},gnx)',
+    new = 'if not psp_hdist("rdist",{hsq},2,nil,0,3,stack.rook_minr,12) then trace_hdist("rdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("qdist",{hsq},gnx)',
+    new = 'if not psp_hdist("qdist",{hsq},2,nil,0,7,stack.queen_minr) then trace_hdist("qdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("bdist",{hsq},gnx)',
+    new = 'if not psp_hdist("bdist",{hsq},2,nil,4,7,stack.bishop_minr) then trace_hdist("bdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("kdist",{hsq},gnx)',
+    new = 'if not psp_hdist("kdist",{hsq},3,nil) then trace_hdist("kdist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("gdist",a,gnx)',
+    new = 'if not psp_hdist("gdist",a,1,nil) then trace_hdist("gdist",a,gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("ddist",{hsq},gnx)',
+    new = 'if not psp_hdist("ddist",{hsq},4,nil) then trace_hdist("ddist",{hsq},gnx) end' },
+  { file = "code.lua",
+    old = 'trace_hdist("doubt_dist",a)',
+    new = 'if not psp_hdist("doubt_dist",a,5,nil) then trace_hdist("doubt_dist",a) end' },
+  { file = "code.lua",
+    old = '\n\t\n\tfor sq in all(squares) do dgr[sq]=99 end\n',
+    new = '\n\tdo local m,a,b,mn,mx=5 if e.seek=="bdist" then m,a,b,mn=2,4,7,stack.bishop_minr elseif e.seek=="rdist" then m,a,b,mn,mx=2,0,3,stack.rook_minr,12 '
+       .. 'elseif e.seek=="qdist" then m,a,b,mn=2,0,7,stack.queen_minr elseif e.seek=="kdist" then m=3 end '
+       .. 'if psp_hdist(dgr,{get_hero_sq()},m,e,a,b,mn,mx) then return end end\n'
+       .. '\tfor sq in all(squares) do dgr[sq]=99 end\n' },
+  -- parse_effect splits and rejoins a card key every call (pick / build_stack / card hints, thousands per level
+  -- start and hundreds per move): remember each key's result (reset when the piece list is rebuilt). Every caller
+  -- (code.lua, codex.lua) only reads the target table, so the cached one is shared.
+  { file = "code.lua",
+    old = 'function parse_effect(s)\n\tlocal targets={bad=true}\n',
+    new = 'local psp_pe_c,psp_pe_pn={}\nfunction parse_effect(s)\n'
+       .. '\tif psp_pe_pn~=PIECES_NAMES then psp_pe_c,psp_pe_pn={},PIECES_NAMES end\n'
+       .. '\tlocal c=psp_pe_c[s]\n'
+       .. '\tif c then return c[1],c[2] end\n'
+       .. '\tlocal r,t=psp_parse_effect0(s)\n'
+       .. '\tif s~=nil then psp_pe_c[s]={r,t} end\n'
+       .. '\treturn r,t\nend\nfunction psp_parse_effect0(s)\n\tlocal targets={bad=true}\n' },
+  -- lowercase / uppercase build a string one character at a time (the leader's name in every card hint after
+  -- each move): remember results per string, and the global i they leave behind
+  { file = "code.lua",
+    old = 'function lowercase(s)\n\tif s=="" then return "" end\n',
+    new = 'local psp_lowercase_c,psp_lowercase_n={},0\nfunction lowercase(s)\n'
+       .. '\tif type(s)~="string" or s=="" then return psp_lowercase0(s) end\n'
+       .. '\tlocal c=psp_lowercase_c[s] if c then i=c[2] return c[1] end\n'
+       .. '\tlocal r=psp_lowercase0(s)\n'
+       .. '\tif psp_lowercase_n>=512 then psp_lowercase_c,psp_lowercase_n={},0 end\n'
+       .. '\tpsp_lowercase_c[s]={r,i} psp_lowercase_n=psp_lowercase_n+1\n'
+       .. '\treturn r\nend\nfunction psp_lowercase0(s)\n\tif s=="" then return "" end\n' },
+  { file = "code.lua",
+    old = 'function uppercase(s)\n\tlocal str=""\n\ti=1\n',
+    new = 'local psp_uppercase_c,psp_uppercase_n={},0\nfunction uppercase(s)\n'
+       .. '\tif type(s)~="string" or s=="" then return psp_uppercase0(s) end\n'
+       .. '\tlocal c=psp_uppercase_c[s] if c then i=c[2] return c[1] end\n'
+       .. '\tlocal r=psp_uppercase0(s)\n'
+       .. '\tif psp_uppercase_n>=512 then psp_uppercase_c,psp_uppercase_n={},0 end\n'
+       .. '\tpsp_uppercase_c[s]={r,i} psp_uppercase_n=psp_uppercase_n+1\n'
+       .. '\treturn r\nend\nfunction psp_uppercase0(s)\n\tlocal str=""\n\ti=1\n' },
+  -- tutorial (240x136 on the PSP): side panels, objectives, hint boxes and dialogue were laid out for 320x180 and
+  -- ran under the board or off the screen. Narrower text columns, boxes next to the PSP HUD, dialogue on screen.
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\t\tlocal width=65\n\t\tif e.ctrl_info then width=70 end\n',
+    new = '\t\tlocal width=65\n\t\tif e.ctrl_info then width=70 end\n\t\tif PSP then width=50 end\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'pprint(get_lang("objective_tuto_"..e.obj), x, y+6, 85, 3, 0)',
+    new = 'pprint(get_lang("objective_tuto_"..e.obj), x, y+6, PSP and 48 or 85, 3, 0)' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'function ev_tuto_box(x,y,w,str_key)\n\tlocal box=mke()\n',
+    new = 'function ev_tuto_box(x,y,w,str_key)\n\tif PSP then x,y,w=58,({tuto_barrels=40,tuto_ammo=52,tuto_folly_shields=24})[str_key] or y,min(w,150) end\n\tlocal box=mke()\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\tdia.x,dia.y=64,124\n',
+    new = '\tif PSP then dia.x,dia.y=24,86 else dia.x,dia.y=64,124 end\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'draw_button("validate", 244-45, 160)',
+    new = 'if PSP then draw_button("validate", x+135, y+36) else draw_button("validate", 244-45, 160) end' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'draw_button("validate", 244, 160)',
+    new = 'if PSP then draw_button("validate", x+180, y+36) else draw_button("validate", 244, 160) end' },
+  -- the danger-display toggle (L3, Select+Square on the PSP) had its tutorial line commented out: show it
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\t\t--\t{space=4},\n\t\t--\t{text="ctrl_tuto_5_3"}, {but="lstickb"}\n',
+    new = '\t\t\t{space=4},\n\t\t\t{text="ctrl_tuto_5_3"}, {but="lstickb"}\n' },
+  -- ... from floor 3 the shotgun HUD fills the left side: the piece panel then shares the right column with the
+  -- controls panel, the two taking turns every 4 seconds (the controls one while info is open)
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\tmv(chess_panel,-100,0,30)\n',
+    new = '\tmv(chess_panel,chess_panel.psp_right and 100 or -100,0,30)\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\tif not mode.no_shotgun then chess_panel.x = chess_panel.x-12 end\n\tmv(chess_panel,100,0,30)\n',
+    new = '\tif not mode.no_shotgun then chess_panel.x = chess_panel.x-12 end\n'
+       .. '\tchess_panel.psp_right=PSP and not mode.no_shotgun\n'
+       .. '\tif chess_panel.psp_right then chess_panel.x=(3*MCW+8*SQ)/4+100 mv(chess_panel,-100,0,30) else mv(chess_panel,100,0,30) end\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'function dr_tuto_panel(e,x,y)\n',
+    new = 'function dr_tuto_panel(e,x,y)\n'
+       .. '\tif chess_panel and chess_panel.psp_right and (e==chess_panel)==(info or flr(time()/4)%2==1) then return end\n' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = '\t\t\tif content.space then\n\t\t\t\tpY=pY+content.space\n',
+    new = '\t\t\tif content.space then\n\t\t\t\tpY=pY+(PSP and min(content.space,4) or content.space)\n' },
+  -- PC is true on the PSP (it runs the PC build), which turned off the console-only danger display toggle (L3)
+  -- and its tutorial line: on the PSP it is Select+Square
+  { file = "code.lua", layout = true,
+    old = 'if btnp("lstickb") and not PC then',
+    new = 'if btnp("lstickb") and (not PC or PSP) then' },
+  { file = "code/modes/tutorial.lua", layout = true,
+    old = 'if PC then \n\tpan_contents[5].ctrl={',
+    new = 'if PC and not PSP then \n\tpan_contents[5].ctrl={' },
+  -- enemy turn: score_grid tries every move of every piece through get_range (four closures and a dsq walk per
+  -- call); psp_get_range (api_port.c) does the same steps natively and returns nil for what it does not cover
+  { file = "code.lua",
+    old = 'function get_range(p,pm)\t--tag,soul_type,planning\n',
+    new = 'function get_range(p,pm)\t--tag,soul_type,planning\n\tlocal psp_r=psp_get_range(p,pm) if psp_r then return psp_r end\n' },
+  -- score_grid (run for every candidate move): its passes over all squares, natively (api_port.c psp_sg_*)
+  { file = "code/grid.lua",
+    old = '\tfor sq in all(squares) do sq.op=sq.p end\n\tfor p,sq in pairs(grid.pos) do sq.p=p end\n\t\n\t-- DANGER\n\tfor sq in all(squares) do sq.dan=0 end\n',
+    new = '\tpsp_sg_begin(squares)\n\tfor p,sq in pairs(grid.pos) do sq.p=p end\n' },
+  { file = "code/grid.lua",
+    old = '\t-- SCAN ALL SQUARES ( DANGER )\n\tif not hero.cloaked or hero.holoking then\n\t\tlocal ai_lvl=stack.ai_lvl or 0\n',
+    new = '\tgrid.score=psp_sg_end(grid,squares,not hero.cloaked or hero.holoking,hero.holoking or hero,stack.ai_lvl or 0,grid.score)\n\tif false then\n\t\tlocal ai_lvl=stack.ai_lvl or 0\n' },
+  { file = "code/grid.lua",
+    old = '\t-- LOG DANGERS\n\tgrid.dangers={}\n\tfor sq in all(squares) do\n\t\tgrid.dangers[sq]=sq.dan\n\tend\n\t\n\t-- END\n\tfor sq in all(squares) do sq.p=sq.op end\n',
+    new = '' },
+  -- turn start: init_cards_hint built every card's hint text (get_desc, ~30% of the enemy-turn hitch) for hint
+  -- buttons that show it only when the cursor rests on a card; mk_hint_but takes a function, so build it then.
+  -- (Behaviour change, minor: the text reflects the card's state when shown, not at the start of the turn.)
+  { file = "code.lua",
+    old = '\t\tlocal desc=get_desc(ca)\n\t\tdesc=get_lang(ca.id).."|"..desc\n\t\tlocal c=mk_hint_but(sl.x,sl.y,PSP and 12 or 24,PSP and 16 or 32,desc,{4,3})\n',
+    new = '\t\tlocal c=mk_hint_but(sl.x,sl.y,PSP and 12 or 24,PSP and 16 or 32,function() return get_lang(ca.id).."|"..get_desc(ca) end,{4,3})\n' },
+  -- aiming: the HUD's piece panel (the piece under the cursor, with its move map) ran in all five HUD passes;
+  -- only the info-panel pass shows it (the others move the panel off screen), so the others skip it
+  { file = "code.lua",
+    old = '\t\tlocal gy=28\n\t\tif rov then\n',
+    new = '\t\tlocal gy=28\n\t\tif rov and not psp_norov then\n' },
+  -- aiming: the crosshair dots and arcs called get_spread() per dot (~50 a frame); it cannot change within the draw
+  { file = "code.lua",
+    old = '\tlocal fra=get_firerange()\n\n\t--\tclip(board_x,board_y,8*SQ,8*SQ) --not on console\n',
+    new = '\tlocal fra=get_firerange()\n\tlocal psp_csp=get_spread()/720\n\n\t--\tclip(board_x,board_y,8*SQ,8*SQ) --not on console\n' },
+  { file = "code.lua", all = true,
+    old = 'hero.an+(get_spread()/720)*',
+    new = 'hero.an+psp_csp*' },
+  -- the AI sorts its candidate moves by score with custom_sort, an insertion sort that calls the key function twice
+  -- per comparison; psp_ksort (psp.lua) computes each key once and makes the same swaps (the key is -gr.score)
+  { file = "code.lua", all = true,
+    old = 'custom_sort(grids,f)',
+    new = 'psp_ksort(grids,f)' },
+  -- shot frames: each pellet tests 36 points a frame through get_square_at, and allocates its corner list each time
+  { file = "code.lua",
+    old = 'function get_square_at(x,y)\n',
+    new = 'function get_square_at(x,y)\n\tlocal psp_r=psp_gsa(x,y) if psp_r~=false then return psp_r end\n' },
+  { file = "code.lua",
+    old = '\t\tlocal dirs={0,0,1,0,1,1,0,1}\n\t\tlocal steps=8\n',
+    new = '\t\tlocal dirs=PSP_BDIRS\n\t\tlocal steps=8\n' },
+  -- shot frames: every pellet trail sets and resets a light blend (blend_light) three times a frame
+  { file = "code.lua",
+    old = 'function blend_light(src,inc)\n',
+    new = 'function blend_light(src,inc)\n\tif psp_blend_light(src,inc) then return end\n' },
+  -- draw_game depth lists: one native pass into 16 kept lists instead of 16 new tables and ~200 add() calls
+  { file = "code.lua",
+    old = '\tlocal a={}\n\tfor i=0,15 do add(a,{}) end\n\tfor e in all(ents) do \n\t\tadd(a[e.dp+1],e) \n\tend\t\n',
+    new = '\tlocal a=psp_buckets(ents)\n' },
+}

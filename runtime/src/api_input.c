@@ -165,7 +165,7 @@ static double code_value(const Code *c, int ctrl)
 
 void input_frame_update(void)
 {
-    double now = plat_ticks() / 1000.0;
+    double now = time_game_ms() / 1000.0;
     for (int pi = 0; pi < MAX_PLAYER; pi++) {
         Player *p = &g_players[pi];
         if (!p->used) continue;
@@ -199,7 +199,7 @@ static int l_btnp(lua_State *L)
     if (!b->prev) { lua_pushboolean(L, 1); return 1; }
     if (lua_gettop(L) >= 3) {
         double delay = lua_tonumber(L, 3), interval = lua_tonumber(L, 4);
-        double e = plat_ticks() / 1000.0 - b->press_time - delay;
+        double e = time_game_ms() / 1000.0 - b->press_time - delay;
         lua_getglobal(L, "dt");
         lua_call(L, 0, 1);
         double dt = lua_tonumber(L, -1);

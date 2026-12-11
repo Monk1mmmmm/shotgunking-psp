@@ -12,21 +12,38 @@ static int ring_i;
 void time_reset(void) { start_ms = last_ms = plat_ticks(); }
 uint32_t time_limit_ms(void) { return limit_ms; }
 
+/* The limiter sleeps to an absolute frame boundary (next_ms), so frames that ran late (a slow draw) are paid
+   back by the following quick ones (e.g. update-only frames under frameskip) instead of every frame taking at
+   least limit_ms: with a relative sleep the skipping loop in main.c never caught up and always drew 1 frame in 3. */
+static uint32_t next_ms;
+/* --virtclock (PSP speed tests): game time advances one frame (limit_ms) per frame and nothing sleeps, so a run
+   plays the same frames whatever the speed and builds can be compared frame for frame (with --frameskip 0) */
+int g_virtclock;
+static uint32_t vclock;
+uint32_t time_game_ms(void) { return g_virtclock ? vclock : plat_ticks(); }
 void time_turnover(void)
 {
+    if (g_virtclock) { vclock += limit_ms ? limit_ms : 16; ring_i = (ring_i + 1) & 63; ring_raw[ring_i] = ring_frame[ring_i] = limit_ms; g_dt = limit_ms / 1000.0; last_ms = vclock; next_ms = plat_ticks(); return; }
     uint32_t now = plat_ticks(), raw = now - last_ms, frame;
     ring_i = (ring_i + 1) & 63;
     ring_raw[ring_i] = raw;
-    if (raw < limit_ms) {
-        plat_delay(last_ms + limit_ms - now);
-        uint32_t now2 = plat_ticks();
-        frame = now2 - last_ms; last_ms = now2;
-    } else { frame = raw; last_ms = now; }
+    if (!limit_ms) { frame = raw; last_ms = now; next_ms = now; }
+    else {
+        if (!next_ms || (int32_t)(now - next_ms) > 100) next_ms = now;   /* first frame / hopelessly behind */
+        next_ms += limit_ms;
+        if ((int32_t)(next_ms - now) > 0) {
+            plat_delay(next_ms - now);
+            uint32_t now2 = plat_ticks();
+            frame = now2 - last_ms; last_ms = now2;
+        } else { frame = raw; last_ms = now; }
+    }
     ring_frame[ring_i] = frame;
     g_dt = frame / 1000.0;
 }
 
-static int l_t(lua_State *L) { lua_pushnumber(L, (plat_ticks() - start_ms) / 1000.0); return 1; }
+uint32_t time_next_ms(void) { return next_ms; }
+void time_resync(uint32_t ms) { next_ms = ms; }
+static int l_t(lua_State *L) { lua_pushnumber(L, g_virtclock ? vclock / 1000.0 : (plat_ticks() - start_ms) / 1000.0); return 1; }
 static int l_dt(lua_State *L) { lua_pushnumber(L, g_dt); return 1; }
 static int l_fst(lua_State *L) { lua_pushnumber(L, last_ms / 1000.0); return 1; }
 static int l_fps(lua_State *L)
@@ -60,7 +77,8 @@ static int l_freeze(lua_State *L)
 static int l_sleep(lua_State *L) { plat_delay((uint32_t)floor(lua_tonumber(L, 1) * 1000 + 0.5)); return 0; }
 #include "plat.h"
 /* headless: fixed epoch so runs (RNG seed) are reproducible */
-static int l_rawtime(lua_State *L) { lua_pushnumber(L, plat_is_headless() ? 1700000000.0 : (double)time(NULL)); return 1; }
+int g_fixed_epoch;   /* --fixedseed (PSP tests) */
+static int l_rawtime(lua_State *L) { lua_pushnumber(L, plat_is_headless() || g_fixed_epoch ? 1700000000.0 : (double)time(NULL)); return 1; }
 static int push_tm(lua_State *L, struct tm *t)
 {
     lua_pushinteger(L, t->tm_sec); lua_pushinteger(L, t->tm_min); lua_pushinteger(L, t->tm_hour);

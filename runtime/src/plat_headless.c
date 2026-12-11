@@ -115,8 +115,8 @@ void plat_poll(void)
     memset(g_in.pad.axis, 0, sizeof g_in.pad.axis);
     static const struct { const char *n; int b; } bm[] = {
         {"a", PB_A}, {"b", PB_B}, {"x", PB_X}, {"y", PB_Y}, {"start", PB_START}, {"back", PB_BACK},
-        {"lshoulder", PB_LSHOULDER}, {"rshoulder", PB_RSHOULDER}, {"up", PB_DUP}, {"down", PB_DDOWN},
-        {"left", PB_DLEFT}, {"right", PB_DRIGHT}, {NULL, 0}};
+        {"lshoulder", PB_LSHOULDER}, {"rshoulder", PB_RSHOULDER}, {"lstickb", PB_LSTICKB}, {"up", PB_DUP}, {"down", PB_DDOWN},
+        {"left", PB_DLEFT}, {"right", PB_DRIGHT}, {"touchpad", PB_TOUCHPAD}, {NULL, 0}};
     static const struct { const char *n; int a; } am[] = {
         {"rx-", PA_RLEFT}, {"rx+", PA_RRIGHT}, {"ry-", PA_RUP}, {"ry+", PA_RDOWN}, {"ltrig", PA_LTRIG}, {"rtrig", PA_RTRIG}, {NULL, 0}};
     for (int i = 0; i < g_npress; i++) {
@@ -125,3 +125,13 @@ void plat_poll(void)
         for (int k = 0; am[k].n; k++) if (!strcmp(am[k].n, g_press[i].what)) g_in.pad.axis[am[k].a] = 1;
     }
 }
+
+void plat_fatal(const char *msg) { fprintf(stderr, "error: %s\n", msg); }
+
+#include <time.h>
+uint64_t plat_ticks_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
+
+void plat_loading(int on) { (void)on; }
+void plat_loading_tick(void) {}
+void plat_gpu(int on) { (void)on; }
+void plat_shots(const char *spec) { (void)spec; }

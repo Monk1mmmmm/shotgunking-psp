@@ -208,3 +208,16 @@ void plat_poll(void)
     p->axis[PA_LTRIG] = axisf(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0);
     p->axis[PA_RTRIG] = axisf(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
 }
+
+void plat_fatal(const char *msg)
+{
+    fprintf(stderr, "error: %s\n", msg);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Shotgun King", msg, NULL);
+}
+
+uint64_t plat_ticks_us(void) { return SDL_GetTicksNS() / 1000; }
+
+void plat_loading(int on) { (void)on; }
+void plat_loading_tick(void) {}
+void plat_gpu(int on) { (void)on; }
+void plat_shots(const char *spec) { (void)spec; }

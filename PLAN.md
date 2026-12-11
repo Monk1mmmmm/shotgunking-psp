@@ -74,6 +74,28 @@ bilinear, Scale3x, nearest, re-drawn fonts) was tried and rejected - see git his
 - TODO: other screens (menus, level-up, shop/charnier, codex, tutorial), gamepad info-mode tooltips,
   mouse hit areas (irrelevant on PSP).
 
+## Status (2026-12-10): PSP build plays
+Build and run (game files are the user's own, in `game/`: data.sgr, shotgun_king.exe, lang/):
+`python3 tools/prepare_game.py` -> `psp-cmake -B build/psp runtime && cmake --build build/psp` (PSPDEV=/opt/pspdev)
+-> `python3 tools/package_psp.py [--cjk]` -> copy `build/psp_game/PSP` to the memory stick. Saves: ms0:/PSP/SAVEDATA/SHOTGUNKING.
+- Runtime runs the game as the shipped export (IN_EXPORT=true): punkcake intro (real `sugar_step()`), title, menus.
+- Screens: board = 240x136 at 2x (layout in runtime/lua/psp.lua). Every other screen keeps its 320x180 layout at 2x
+  (640x360 buffer); the PSP shows a 480x272 window that follows the gamepad cursor (mx,my) and any open hint box;
+  the analog nub pans by hand. Story vignettes are re-laid for 240x136 (psp_src.lua). Pause menu hides
+  fullscreen/CRT/HD-text/rumble. Level-up choice cards at 2x, slot cards at 1x (psp_half), 1x info-mode frame.
+  Left column: shells, then stats (1 column, or 2 columns past 5 stats / with the special-ability icon).
+  Footer messages word-wrap in the right column.
+- Languages: Terminus/LanaPixel/Determination TTF shipped (HD-text overlay at 2x works in all views); CJK fonts only
+  with --cjk, else those languages are hidden. syslang() reads the PSP system language. Mods off (IGNORE_MODS).
+- Speed (PPSSPP, board idle, shipped mode): update 6.8 ms, draw 20.9 ms; logic 60 Hz, ~20 fps drawn (frameskip 2).
+  Menus (640x360): draw 10-25 ms. Heap ~15-17 MB of ~52 MB.
+- Test hooks: `args.txt` next to EBOOT.PBP adds arguments (`--press "f:btn:len,..."`, `--perf`, `--apitime`,
+  `--luaprof N --frames M`). Headless: `sugar_headless --psp --pad --press ... --dump DIR --every N`;
+  `--patch file.lua` for debug patches (e.g. START_LVL=5, call mode.on_empty() to reach a level-up).
+- Next: try on a real PSP (timing in PPSSPP is optimistic); board draw (64 Lua square draws) is the main cost;
+  codex detail panel sits far from the cursor (nub to see it); charnier hub/shop and endings not yet checked
+  in the panned view.
+
 ## Known limits / risks
 - 95 MB unpacked (76 MB audio, 16 MB CJK fonts, gfx only 164 KB) vs 64 MB RAM -> stream music, compress sfx (ADPCM/VAG), pre-bake Latin font atlases, CJK optional.
 - Controls: gamepad path exists in Lua; only glyph/button-count mapping (PSP has no L2/R2/L3/R3, 1 stick).
