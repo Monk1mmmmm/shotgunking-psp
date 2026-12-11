@@ -46,6 +46,32 @@ static int l_psp_fast_palrst(lua_State *L)
 }
 static int global_is(lua_State *L, int env, const char *k, const void *p)
 {
+    /* dre() asks this three times per entity per frame: a raw read with the key string made once (lua_getfield
+       hashes and looks up the C string each time); a global that is not set raw takes the API path */
+    static const char *ck[4];
+    static TString *ct[4];
+    int i = 0;
+    while (i < 4 && ck[i] && ck[i] != k) i++;
+    if (i < 4) {
+        if (!ck[i]) {
+            lua_pushstring(L, k);
+            ct[i] = rawtsvalue(L->top - 1);
+            luaL_ref(L, LUA_REGISTRYINDEX);            /* keeps the string alive */
+            ck[i] = k;
+        }
+        lua_pushvalue(L, env);
+        const TValue *e = L->top - 1;
+        if (ttistable(e)) {
+            const TValue *v = luaH_getstr(hvalue(e), ct[i]);
+            if (!ttisnil(v)) {
+                setobj2s(L, L->top - 1, v);
+                int r = lua_topointer(L, -1) == p;
+                lua_pop(L, 1);
+                return r;
+            }
+        }
+        lua_pop(L, 1);
+    }
     lua_getfield(L, env, k);
     int r = lua_topointer(L, -1) == p;
     lua_pop(L, 1);
@@ -79,7 +105,7 @@ static int l_psp_board_cache(lua_State *L)
     luaL_checktype(L, 1, LUA_TTABLE);
     Surface *T = ST->target;
     int n = (int)luaL_len(L, 1);
-    if (n <= 0 || n > 256 || !T || !T->hpx || T->gpu || HS_HALF || !ST->blend_identity) { lua_pushboolean(L, 0); return 1; }
+    if (n <= 0 || n > 256 || !T || !T->hpx || HS_HALF || !ST->blend_identity) { lua_pushboolean(L, 0); return 1; }
     int xs[256], ys[256], frs[256];
     uint32_t sig = 2166136261u;
     int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30);
@@ -102,6 +128,11 @@ static int l_psp_board_cache(lua_State *L)
         if (ys[i] < y0) y0 = ys[i];
         if (xs[i] + 16 > x1) x1 = xs[i] + 16;
         if (ys[i] + 19 > y1) y1 = ys[i] + 19;
+    }
+    if (T->gpu) {   /* GE renderer: nothing to keep, the GE draws the tiles; one native pass instead of 64 spr calls */
+        for (int i = 0; i < n; i++) spr_ext((unsigned)frs[i], xs[i], ys[i], 1, 1 + 3 / 16.0, 0, 0);
+        lua_pushboolean(L, 1);
+        return 1;
     }
     int W = (x1 - x0) * 2, H = (y1 - y0) * 2;
     if (!g_bc.valid || g_bc.sig != sig || g_bc.n != n || !bc_state_same()) {
@@ -1076,6 +1107,68 @@ static int l_psp_blend_light(lua_State *L)
 }
 
 
+/* psp_sq_hide(squares, on): with the board's tiles drawn in one go (on), a plain square's dr draws nothing (the
+   fast path in psp_src.lua), so its dr is set aside (sq.psp_dr) and dre() skips the call; put back as soon as the
+   square is not plain or the tiles are not drawn in one go. Plain: the fast path's test, with the per-frame
+   globals psp_sqg / psp_sqhl / psp_sqdz. */
+enum { SH_DR, SH_PSPDR, SH_SQG, SH_SQHL, SH_SQDZ, SH_HL, SH_DANGER, SH_F0 };
+static const char *const SH_NAMES[] = {"dr", "psp_dr", "psp_sqg", "psp_sqhl", "psp_sqdz", "highlight", "danger",
+    "c_deep", "penta", "waypoint", "flagstone", "hole", "c_was_hole", "show", "c_show", "selectable"};
+#define SH_N ((int)(sizeof SH_NAMES / sizeof SH_NAMES[0]))
+static TString *sh_k[SH_N];
+static int l_psp_sq_hide(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int on = lua_toboolean(L, 2);
+    if (!sh_k[0]) {
+        lua_createtable(L, SH_N, 0);
+        for (int k = 0; k < SH_N; k++) { lua_pushstring(L, SH_NAMES[k]); sh_k[k] = rawtsvalue(L->top - 1); lua_rawseti(L, -2, k + 1); }
+        luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    lua_settop(L, 2);
+    luaL_checkstack(L, 8, "psp_sq_hide");
+    const TValue *gt = luaH_getint(hvalue(&G(L)->l_registry), LUA_RIDX_GLOBALS);
+    if (!ttistable(gt)) return 0;
+    int g = !l_isfalse(luaH_getstr(hvalue(gt), sh_k[SH_SQG]));
+    int hl = !l_isfalse(luaH_getstr(hvalue(gt), sh_k[SH_SQHL]));
+    int dz = !l_isfalse(luaH_getstr(hvalue(gt), sh_k[SH_SQDZ]));
+    Table *sqs = hvalue(L->ci->func + 1);
+    for (int i = 1;; i++) {
+        const TValue *sq = luaH_getint(sqs, i);
+        if (ttisnil(sq)) break;
+        if (!ttistable(sq)) continue;
+        Table *t = hvalue(sq);
+        if (t->metatable && fasttm(L, t->metatable, TM_INDEX)) continue;
+        int plain = on && !g;
+        for (int k = SH_F0; plain && k < SH_N; k++) if (!l_isfalse(luaH_getstr(t, sh_k[k]))) plain = 0;
+        if (plain && hl && !l_isfalse(luaH_getstr(t, sh_k[SH_HL]))) plain = 0;
+        if (plain && dz) {
+            const TValue *d = luaH_getstr(t, sh_k[SH_DANGER]);
+            if (!ttistable(d) || !l_isfalse(luaH_getint(hvalue(d), 1))) plain = 0;
+        }
+        const TValue *dr = luaH_getstr(t, sh_k[SH_DR]);
+        if (plain && !l_isfalse(dr)) {                 /* sq.psp_dr = sq.dr ; sq.dr = nil */
+            TValue v; setobj(L, &v, dr);
+            setobj2s(L, L->top, sq); api_incr_top(L);
+            setobj2s(L, L->top, &v); api_incr_top(L);
+            lua_setfield(L, -2, "psp_dr");
+            lua_pushnil(L);
+            lua_setfield(L, -2, "dr");
+            lua_pop(L, 1);
+        } else if (!plain && l_isfalse(dr)) {          /* sq.dr = sq.psp_dr */
+            const TValue *pd = luaH_getstr(t, sh_k[SH_PSPDR]);
+            if (l_isfalse(pd)) continue;
+            TValue v; setobj(L, &v, pd);
+            setobj2s(L, L->top, sq); api_incr_top(L);
+            setobj2s(L, L->top, &v); api_incr_top(L);
+            lua_setfield(L, -2, "dr");
+            lua_pop(L, 1);
+        }
+    }
+    return 0;
+}
+
+
 /* draw_game's depth lists: local a={} for i=0,15 do add(a,{}) end for e in all(ents) do add(a[e.dp+1],e) end
    (~200 entities per drawn frame). The 16 lists were made anew each frame and grew by reallocation, and each
    step was two C calls. psp_buckets(ents) refills the same 16 lists (kept between frames, emptied first: only
@@ -1422,7 +1515,7 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_gsa", l_psp_gsa}, {"psp_blend_light", l_psp_blend_light}, {"psp_min", l_psp_min}, {"psp_max", l_psp_max}, {"psp_mid", l_psp_mid}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_gsa", l_psp_gsa}, {"psp_sq_hide", l_psp_sq_hide}, {"psp_blend_light", l_psp_blend_light}, {"psp_min", l_psp_min}, {"psp_max", l_psp_max}, {"psp_mid", l_psp_mid}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
                                    {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};

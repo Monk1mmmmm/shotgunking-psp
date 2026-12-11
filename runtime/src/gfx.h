@@ -19,6 +19,7 @@ typedef struct Surface {
     int gpu;
     uint32_t gwb;
     uint8_t *gtex; int gtw;
+    uint32_t glist;       /* GE list (g_listgen) that last used it as a texture */
 } Surface;
 
 extern int GFX_HIRES;                       /* 2x screen buffer (PSP) */
@@ -55,7 +56,8 @@ int  gpu_get(int x, int y);
 void gpu_set(int x, int y, int c);
 void gpu_clear(int c);
 void gpu_target_changed(Surface *s);
-void gpu_dirty(Surface *s);                   /* CPU changed s's pixels (texture write-back) */
+void gpu_dirty(Surface *s);
+int  gpu_rot(const uint8_t *buf, const uint8_t *mask, int w, int h, int x0, int y0);   /* rotated sprite texels, 1 = drawn */                   /* CPU changed s's pixels (texture write-back) */
 #endif
 
 extern DrawState *ST;

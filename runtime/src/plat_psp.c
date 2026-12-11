@@ -259,6 +259,8 @@ typedef struct { uint32_t c; int16_t x, y, z, pad; } CVert;
 static TVert g_tv[2 * MAXQ];
 static CVert g_cv[2 * MAXQ];
 static int g_nq;
+static uint32_t g_listgen = 1;   /* bumped per GE list: Surface.glist marks the surfaces it textures from */
+static int g_rot_used;   /* rotated-sprite texture arena (gpu_rot): free again once the GE has run the list */
 void plat_gpu(int on) { g_gpu_on = on; }
 /* --shots f1,f2,...: write the 2x screen's palette indices of those presented frames to shot_<f>.raw (480x272),
    to compare the GE and software renderers frame for frame */
@@ -306,6 +308,7 @@ static void gpu_batch_flush(void)
         sceGuFinish();
         sceGuSync(0, 0);
         g_open = 0;
+        g_rot_used = 0;
     }
 }
 static void gpu_open(void)
@@ -322,15 +325,17 @@ static void gpu_open(void)
     sceGuTexMode(GU_PSM_T8, 0, 0, 0);
     sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
     g_open = 1; g_mode = 0; g_clut_ok = 0; g_tptr = NULL; g_nq = 0;
+    g_listgen++;
 }
 static void gpu_sync(void)
 {
     if (!g_open) return;
     gpu_batch_flush();
-    if (!g_open) return;
+    if (!g_open) { g_rot_used = 0; return; }
     sceGuFinish();
     sceGuSync(0, 0);
     g_open = 0;
+    g_rot_used = 0;
 }
 static void gpu_mode(int m)
 {
@@ -344,7 +349,9 @@ static void gpu_mode(int m)
 }
 void gpu_target_changed(Surface *s)
 {
-    if (s != ST->target && g_open) gpu_sync();   /* CPU draws elsewhere now: pending GE work reads surfaces */
+    /* CPU draws elsewhere now: wait for the GE only if its pending work textures from that surface (the HD text
+       overlay is drawn into for every lprint: a wait each time stalled the CPU ~8 times a frame) */
+    if (s != ST->target && g_open && s && s->glist == g_listgen) gpu_sync();
     if (s && !s->gpu) s->gwb = 0;                 /* its pixels change: write them back before the next use */
 }
 void gpu_dirty(Surface *s)
@@ -375,8 +382,15 @@ void gpu_fill(int x0, int y0, int x1, int y1, int c)
     if (x0 >= FB_W || y0 >= FB_H) return;
     if (x1 > FB_W) x1 = FB_W;
     if (y1 > FB_H) y1 = FB_H;
-    gpu_mode(2);
     uint32_t col = 0xff000000u | (uint32_t)c;
+    if (!g_open && (x1 - x0) * (y1 - y0) <= 16) {
+        /* the GE is idle (a pget just waited for it): a pixel or two straight into VRAM, so the next pget needs no
+           wait (the aiming dots alternate pget and pset) */
+        for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++) vram_idx()[y * FB_STRIDE + x] = col;
+        return;
+    }
+    gpu_mode(2);
     if (g_nq) {   /* merge with the previous quad: same colour, continues it down or right */
         CVert *a = &g_cv[2 * g_nq - 2], *b = a + 1;
         if (a->c == col && a->x == x0 && b->x == x1 && b->y == y0) { b->y = (int16_t)y1; return; }
@@ -403,6 +417,7 @@ static int gpu_tex(Surface *sh, int ua, int ub, int sy, int *ox, int *oy)
             for (int y = 0; y < sh->h; y++) memcpy(sh->gtex + (size_t)y * tw, sh->px + (size_t)y * sh->w, (size_t)sh->w);
         data = sh->gtex; stride = tw;
     }
+    sh->glist = g_listgen;
     if (!sh->gwb) {   /* CPU wrote its pixels (load, drawn into, sset): write them back once */
         sceKernelDcacheWritebackRange((void *)data, (unsigned)(stride * sh->h));
         sh->gwb = 1;
@@ -485,6 +500,38 @@ int gpu_rect(int sx, int sy, int w, int h, int fx, int fy, int tx, int ty)
     int x0 = HX(tx), y0 = HY(ty), x1 = HX(tx + w), y1 = HY(ty + h);
     if (x0 < 0 || y0 < 0 || x1 > T->hw || y1 > T->hh) return 0;
     gpu_quad(sh, fx ? sx + w : sx, fy ? sy + h : sy, fx ? sx : sx + w, fy ? sy : sy + h, x0, y0, x1, y1);
+    return 1;
+}
+/* rotated sprite (surf.c rotated_blit): w x h texels at target (x0,y0), mask = texel present. Copied to an arena
+   the GE reads when it runs the list; one textured quad per run of present texels per row (rows of the same run
+   merge in gpu_quad). The CLUT is the draw state's, as for any sprite. */
+static uint8_t __attribute__((aligned(64))) g_rot_arena[192 * 1024];
+int gpu_rot(const uint8_t *buf, const uint8_t *mask, int w, int h, int x0, int y0)
+{
+    Surface *T = ST->target;
+    if (!T->gpu || ST->sfillp_npat || !ST->blend_identity || w <= 0 || h <= 0) return 0;
+    if (HX(x0) < 0 || HY(y0) < 0 || HX(x0 + w) > T->hw || HY(y0 + h) > T->hh) return 0;
+    int stride = (w + 15) & ~15, th = 1;
+    while (th < h) th <<= 1;
+    int need = (stride * th + 63) & ~63;   /* the texture is read as a power-of-two height */
+    if (need > (int)sizeof g_rot_arena) return 0;
+    if (g_rot_used + need > (int)sizeof g_rot_arena) gpu_sync();
+    uint8_t *p = g_rot_arena + g_rot_used;
+    g_rot_used += need;
+    for (int y = 0; y < h; y++) memcpy(p + y * stride, buf + y * w, (size_t)w);
+    Surface tx;
+    memset(&tx, 0, sizeof tx);
+    tx.w = stride; tx.h = h; tx.px = p;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *m = mask + y * w;
+        for (int a = 0; a < w;) {
+            if (!m[a]) { a++; continue; }
+            int b = a;
+            while (b < w && m[b]) b++;
+            gpu_quad(&tx, a, y, b, y + 1, HX(x0 + a), HY(y0 + y), HX(x0 + b), HY(y0 + y + 1));
+            a = b;
+        }
+    }
     return 1;
 }
 /* screen surface <-> GE: switch on while the 2x buffer fits the display; content carried over */

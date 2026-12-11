@@ -315,6 +315,7 @@ double sin_t(double a) { return cos_t(0.25 - a); }
 
 /* inverse-mapped nearest rotated blit over the (clipped) bounding box of the rotated quad.
    GUESS-level parity: spec allows a 1-px fringe difference vs the exact 3-band raster. */
+#define ROT_MAX 128
 static void rotated_blit(int ssx, int ssy, double BW, double BH, int iw, int ih, int x, int y, double a,
                          double sx, double sy, double px, double py)
 {
@@ -341,6 +342,33 @@ static void rotated_blit(int ssx, int ssy, double BW, double BH, int iw, int ih,
        double FPU: two soft-float divisions per pixel made a rotated 16x16 sprite cost ~1 ms) */
     const double FX = 4294967296.0;
     int64_t dlx = (int64_t)(c / sx * FX), dly = (int64_t)(-s / sy * FX);
+#ifdef __PSP__
+    /* GE renderer: the same texels into a small buffer, drawn as one texture (a quad per opaque run of each row)
+       instead of a GE fill per pixel */
+    if (ST->target->gpu && x1 >= x0 && y1 >= y0 && x1 - x0 < ROT_MAX && y1 - y0 < ROT_MAX) {
+        static uint8_t buf[ROT_MAX * ROT_MAX], mask[ROT_MAX * ROT_MAX];
+        int w = x1 - x0 + 1, h = y1 - y0 + 1;
+        memset(mask, 0, (size_t)w * h);
+        for (int Y = y0; Y <= y1; Y++) {
+            double du = x0 - ox, dv = Y - oy;
+            int64_t flx = (int64_t)(((c * du + s * dv) / sx + px + 0.25) * FX);
+            int64_t fly = (int64_t)(((c * dv - s * du) / sy + py + 0.25) * FX);
+            uint8_t *b = buf + (Y - y0) * w, *m = mask + (Y - y0) * w;
+            for (int X = x0; X <= x1; X++, flx += dlx, fly += dly) {
+                int lx = flx >= 0 ? (int)(flx >> 32) : -(int)((-flx) >> 32);
+                int ly = fly >= 0 ? (int)(fly >> 32) : -(int)((-fly) >> 32);
+                if (lx >= 0 && lx < iw && ly >= 0 && ly < ih) {
+                    int gxp = ssx + lx, gyp = ssy + ly;
+                    if (gxp >= 0 && gxp < sh->w && gyp >= 0 && gyp < sh->h) { b[X - x0] = sh->px[gyp * sh->w + gxp]; m[X - x0] = 1; }
+                }
+            }
+        }
+        if (gpu_rot(buf, mask, w, h, x0, y0)) return;
+        for (int Y = 0; Y < h; Y++)
+            for (int X = 0; X < w; X++) if (mask[Y * w + X]) plot_s(x0 + X, y0 + Y, buf[Y * w + X]);
+        return;
+    }
+#endif
     for (int Y = y0; Y <= y1; Y++) {
         double du = x0 - ox, dv = Y - oy;
         int64_t flx = (int64_t)(((c * du + s * dv) / sx + px + 0.25) * FX);

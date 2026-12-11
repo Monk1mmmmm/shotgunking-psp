@@ -51,7 +51,7 @@ return {
   { file = "code.lua",
     old = '\t-- SQUARES\t\n\tlocal tempo=60\n\tsquares={}\t\n',
     new = '\t-- SQUARES\t\n\tlocal tempo=60\n\tsquares={}\t\n'
-       .. '\tif PSP and psp_board_cache then local bc=mke() bc.dp=DP_BOARD bc.dr=function() psp_bc_on=psp_board_cache(squares) end end\n' },
+       .. '\tif PSP and psp_board_cache then local bc=mke() bc.dp=DP_BOARD bc.dr=function() psp_bc_on=psp_board_cache(squares) psp_sq_hide(squares,psp_bc_on) end end\n' },
   { file = "code.lua",   -- with the copy on, a square's own tile stops at 16 rows (the next square covers the rest)
     old = '\t\t\tspr(fr,x,y,1,1+3/16)\n',
     new = '\t\t\tspr(fr,x,y,1,(psp_bc_on and sq.py<ymax-1) and 1 or 1+3/16)\n' },
