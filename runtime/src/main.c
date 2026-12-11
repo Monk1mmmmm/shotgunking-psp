@@ -69,6 +69,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--perf")) g_perf = 1;
         else if (!strcmp(argv[i], "--slowms") && i + 1 < argc) g_slowms = atoi(argv[++i]);   /* slow update/draw lines from N ms */
         else if (!strcmp(argv[i], "--spike") && i + 1 < argc) { extern int g_spike_thr; g_spike_thr = atoi(argv[++i]); }
+        else if (!strcmp(argv[i], "--hudevery") && i + 1 < argc) { extern int g_hud_every; g_hud_every = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--spiketop") && i + 1 < argc) { extern int g_spike_top; g_spike_top = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--virtclock")) { extern int g_virtclock; g_virtclock = 1; }
         else if (!strcmp(argv[i], "--nogpu")) plat_gpu(0);
@@ -135,6 +136,7 @@ int main(int argc, char **argv)
         skipped = 0;
         if (g_trace_left > 0) host_trace("f%d draw", f);
         int kb0 = g_perf ? lua_gc(G_L, LUA_GCCOUNT, 0) : 0;
+        { extern unsigned g_draw_seq; g_draw_seq++; }
         if (host_call_global("_draw")) { plat_fatal("Lua error in _draw (see stderr)"); return 1; }
         uint32_t t2 = plat_ticks();
         if (g_perf && t2 - t1 > (uint32_t)g_slowms) fprintf(stderr, "[perf] slow draw f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t2 - t1), kb0, lua_gc(G_L, LUA_GCCOUNT, 0));

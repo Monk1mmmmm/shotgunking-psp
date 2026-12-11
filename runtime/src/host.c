@@ -121,9 +121,121 @@ void host_api_report(int frames)
     (void)api_cmp;
 }
 
+/* ---------- HUD draw-call recording (psp.lua psp_inter, Roman OK'd 30 fps side panels) ----------
+ * The draw/draw-state natives below are registered behind rec_wrap. While recording (psp_hud_rec(true) ..
+ * psp_hud_rec(false)) each call is stored with its arguments (nil/boolean/number/string; anything else spoils
+ * the recording). psp_hud_play() on the next drawn frame makes the same native calls without running the
+ * game's HUD Lua: the result is exactly the previous frame's HUD. Every other drawn frame records again. */
+static const char *const REC_NAMES[] = {
+    "camera", "tcamera", "clip", "color", "pal", "palt", "palette", "blend", "fillp", "sfillp", "cls", "pset", "line",
+    "rect", "rectfill", "circ", "circfill", "rrect", "rrectfill", "tri", "trifill", "oval", "ovalfill", "psp_half",
+    "target", "spritesheet", "spr", "sspr", "aspr", "asspr", "sset", "print", "print_col", "bprint", "bprint_col",
+    "font", "psp_pal_rst", NULL};
+#define REC_MAX 2048
+#define RARG_MAX 12288
+typedef struct { lua_CFunction f; uint16_t a0, n; } RecCall;
+typedef struct { uint8_t t; uint16_t len; union { lua_Number n; int b; const char *s; } v; } RecArg;
+static RecCall g_rc[REC_MAX];
+static RecArg g_ra[RARG_MAX];
+static int g_nrc, g_nra, g_nrs, g_rec_on, g_rec_bad, g_rec_ok, g_rec_avail, g_rec_ref = LUA_NOREF;
+static unsigned g_rec_seq;
+unsigned g_draw_seq;   /* main.c: +1 before each _draw */
+int g_hud_every = 2;   /* --hudevery N: run the HUD Lua on 1 drawn frame in N (1 = every frame) */
+
+static void rec_push(lua_State *L, lua_CFunction f)
+{
+    int n = lua_gettop(L);
+    if (g_rec_bad || g_nrc >= REC_MAX || g_nra + n > RARG_MAX) { g_rec_bad = 1; return; }
+    RecCall *c = &g_rc[g_nrc++];
+    c->f = f; c->a0 = (uint16_t)g_nra; c->n = (uint16_t)n;
+    for (int i = 1; i <= n; i++) {
+        RecArg *a = &g_ra[g_nra++];
+        a->t = (uint8_t)lua_type(L, i);
+        switch (a->t) {
+        case LUA_TNIL: break;
+        case LUA_TBOOLEAN: a->v.b = lua_toboolean(L, i); break;
+        case LUA_TNUMBER: a->v.n = lua_tonumber(L, i); break;
+        case LUA_TSTRING: {
+            size_t len;
+            a->v.s = lua_tolstring(L, i, &len);
+            if (len > 65535) { g_rec_bad = 1; return; }
+            a->len = (uint16_t)len;
+            lua_rawgeti(L, LUA_REGISTRYINDEX, g_rec_ref);   /* anchor the string until the next recording */
+            lua_pushvalue(L, i);
+            lua_rawseti(L, -2, ++g_nrs);
+            lua_pop(L, 1);
+            break;
+        }
+        default: g_rec_bad = 1; return;
+        }
+    }
+}
+static int rec_wrap(lua_State *L)
+{
+    lua_CFunction f = (lua_CFunction)lua_touserdata(L, lua_upvalueindex(1));
+    if (g_rec_on) rec_push(L, f);
+    return f(L);
+}
+static int rec_listed(const char *name)
+{
+    for (int i = 0; REC_NAMES[i]; i++) if (!strcmp(REC_NAMES[i], name)) return 1;
+    return 0;
+}
+/* psp_hud_rec(on): start / end a recording. Returns true when recording is available. */
+static int l_psp_hud_rec(lua_State *L)
+{
+    if (lua_toboolean(L, 1)) {
+        if (g_rec_ref == LUA_NOREF) { lua_newtable(L); g_rec_ref = luaL_ref(L, LUA_REGISTRYINDEX); }
+        g_nrc = g_nra = 0;
+        g_nrs = 0;
+        g_rec_bad = !g_rec_avail || g_hud_every < 2;
+        g_rec_on = 1;
+        g_rec_ok = 0;
+    } else {
+        g_rec_on = 0;
+        g_rec_ok = !g_rec_bad;
+        g_rec_seq = g_draw_seq;
+    }
+    lua_pushboolean(L, g_rec_avail);
+    return 1;
+}
+/* psp_hud_play(): on the drawn frames after a good recording (up to g_hud_every-1 of them), replay it and
+   return true; else return false (the caller runs the HUD and records it) */
+static int l_psp_hud_play(lua_State *L)
+{
+    if (g_rec_on || !g_rec_ok || g_draw_seq - g_rec_seq >= (unsigned)g_hud_every || g_draw_seq == g_rec_seq) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    for (int k = 0; k < g_nrc; k++) {
+        const RecCall *c = &g_rc[k];
+        lua_settop(L, 0);
+        for (int i = 0; i < c->n; i++) {
+            const RecArg *a = &g_ra[c->a0 + i];
+            switch (a->t) {
+            case LUA_TBOOLEAN: lua_pushboolean(L, a->v.b); break;
+            case LUA_TNUMBER: lua_pushnumber(L, a->v.n); break;
+            case LUA_TSTRING: lua_pushlstring(L, a->v.s, a->len); break;
+            default: lua_pushnil(L); break;
+            }
+        }
+        c->f(L);
+    }
+    lua_settop(L, 0);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 void host_register(const luaL_Reg *fns)
 {
     for (; fns->name; fns++) {
+        if (!g_apitime && rec_listed(fns->name)) {
+            lua_pushlightuserdata(G_L, (void *)fns->func);
+            lua_pushcclosure(G_L, rec_wrap, 1);
+            lua_setglobal(G_L, fns->name);
+            g_rec_avail = 1;
+            continue;
+        }
         if (g_apitime && g_napi < API_MAX) {
             g_api[g_napi].name = fns->name; g_api[g_napi].f = fns->func;
             lua_pushinteger(G_L, g_napi++);
@@ -450,6 +562,8 @@ static void register_natives(lua_State *L, int nargs_start, int argc, char **arg
     /* the shipped exe runs the game as an export: data.lua then boots to the menu with DEV off */
     lua_pushboolean(L, 1); lua_setglobal(L, "IN_EXPORT");
     lua_register(L, "sugar_step", l_sugar_step);
+    lua_register(L, "psp_hud_rec", l_psp_hud_rec);
+    lua_register(L, "psp_hud_play", l_psp_hud_play);
 }
 
 /* ---------- Lua sampling profiler (--luaprof): count hook, self + inclusive samples per function ---------- */

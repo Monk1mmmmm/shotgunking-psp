@@ -309,7 +309,19 @@ function get_disp_stats()
   for i = (m.part == 2 and m.rows + 1 or 1), (m.part == 2 and #a or m.rows) do add(r, a[i]) end
   return r, 77, 12
 end
+-- The side panels (HUD) redraw at 30 fps (Roman OK'd it, 2026-12-11): every other drawn frame replays the
+-- previous frame's recorded HUD draw calls (psp_hud_play, host.c) instead of running inter.dr's 5 passes
 local function psp_inter(f)
+  local hud = psp_inter_passes(f)
+  if not psp_hud_play then return hud end
+  return function(...)
+    if psp_hud_play() then return end
+    psp_hud_rec(true)
+    hud(...)
+    psp_hud_rec(false)
+  end
+end
+function psp_inter_passes(f)
   return function(...)
     psp_stats = NO_STATS
     -- shells / shields / shotgun: left column, y 54..73
