@@ -16,8 +16,9 @@ local OFF = -1000            -- coordinate that puts a HUD group off screen
 -- window of it that follows the gamepad's virtual cursor (mx,my), the point the game moves to the selected item.
 PSP_BDIRS = {0,0,1,0,1,1,0,1}   -- the bullet hit test's corner offsets (read only)
 
--- custom_sort (toolkit) with each key computed once: same comparisons, same swaps, for a pure key function
-function psp_ksort(a, f)
+-- custom_sort (toolkit) with each key computed once: same comparisons, same swaps, for a pure key function.
+-- psp_ksort is native (api_port.c) and falls back to this one when a key is not a number.
+function psp_ksort_lua(a, f)
   local n, k = #a, {}
   for i = 1, n do k[i] = f(a[i]) end
   for i = 1, n do
@@ -28,6 +29,16 @@ function psp_ksort(a, f)
       j = j - 1
     end
   end
+end
+
+-- card pick (psp_src.lua): the needs table is built once per pick() call
+psp_in_pick = false
+local _pick = pick
+function pick(...)
+  psp_in_pick, psp_needs, psp_needs_o = true, nil, nil
+  local r = _pick(...)
+  psp_in_pick, psp_needs, psp_needs_o = false, nil, nil
+  return r
 end
 
 local function psp_set_view(w, h)
@@ -96,19 +107,55 @@ local function update_pan()
   if abs(pan_ty - pan_y) < .5 then pan_y = pan_ty end
   psp_pan(pan_x, pan_y)
 end
--- "info" is Select on the PSP; the PS4 glyph set shows a (dithered) touchpad for it: print SELECT instead
 local _draw_button = draw_button
--- PSP buttons the PS4 glyph set gets wrong, drawn as small labels: L1 / R1 are Select+L / Select+R, the
--- triggers are plain L / R (the glyphs say L2 / R2), L3 (danger display) is Select+Square, Options is Start
-local SEL_PROMPT = { leftPage = "SEL+L", rightPage = "SEL+R", shoot = "R", unsafe = "L", lstickb = "SEL+", pause = "START" }
-local function label(sp, x, y, on)
+-- PSP button icons (the ftl-psp way, drawn with primitives, pico font): L / R are shoulder tabs (outer top
+-- corner cut), SELECT / START are pills. A Select chord is the SEL pill then the shoulder. Lit (5) while held.
+local IC_FILL, IC_RIM = 1, 3
+local function ic_pill(s, x, y, on)
+  local w = txtwidth(s) + 3
+  rectfill(x + 1, y, x + w - 2, y + 6, IC_RIM)
+  rectfill(x, y + 1, x + w - 1, y + 5, IC_RIM)
+  rectfill(x + 1, y + 1, x + w - 2, y + 5, IC_FILL)
+  lprint(s, x + 2, y + 1, on and 5 or 4)
+  return w
+end
+local function ic_shoulder(s, x, y, on)
+  local l = s == "L"
+  rectfill(x, y + 2, x + 8, y + 5, IC_RIM)                 -- 9x7 tab, 2 px cut on the outer top corner
+  rectfill(l and x + 1 or x, y + 1, l and x + 8 or x + 7, y + 1, IC_RIM)
+  rectfill(l and x + 2 or x, y, l and x + 8 or x + 6, y, IC_RIM)
+  rectfill(x + 1, y + 6, x + 7, y + 6, IC_RIM)
+  rectfill(x + 1, y + 2, x + 7, y + 5, IC_FILL)
+  rectfill(l and x + 2 or x + 1, y + 1, l and x + 7 or x + 6, y + 1, IC_FILL)
+  lprint(s, x + 3, y + 1, on and 5 or 4)
+  return 9
+end
+-- icon sets per game button: {kind, text}; "info" is Select (the PS4 set shows a dithered touchpad), L1 / R1 are
+-- Select+L / Select+R, the triggers are plain L / R (the glyphs say L2 / R2), L3 (danger display) is
+-- Select+Square, Options is Start
+local ICONS = {
+  leftPage = { "p", "SEL", "s", "L" }, rightPage = { "p", "SEL", "s", "R" }, shoot = { "s", "R" }, unsafe = { "s", "L" },
+  lstickb = { "p", "SEL" }, pause = { "p", "START" }, info = { "p", "SELECT" },
+}
+local function icons(ic, x, y, on, dry)
   local sav = font()
   font("pico")
-  local w = txtwidth(sp)
-  rectfill(x, y, x + w + 1, y + 6, 1)
-  lprint(sp, x + 1, y + 1, on and 5 or 4)
+  local w = 0
+  for i = 1, #ic, 2 do
+    if w > 0 then w = w + 1 end
+    if ic[i] == "s" then w = w + (dry and 9 or ic_shoulder(ic[i + 1], x + w, y, on))
+    else w = w + (dry and txtwidth(ic[i + 1]) + 3 or ic_pill(ic[i + 1], x + w, y, on)) end
+  end
   font(sav)
-  return w + 2
+  return w
+end
+-- centred icon prompt (card panels' free corner during level-up / Select to read cards)
+function psp_hint(but, cx, y)
+  local ic = ICONS[but]
+  return icons(ic, cx - flr(icons(ic, 0, 0, false, true) / 2), y, btn(but))
+end
+local function label(sp, x, y, on)
+  return icons({ "p", sp }, x, y, on)
 end
 local _draw_stick = draw_stick
 -- the left stick is the D-pad on the PSP (the nub is the right stick)
@@ -117,19 +164,16 @@ function draw_stick(stick, x, y, ...)
   return _draw_stick(stick, x, y, ...)
 end
 function draw_button(but, x, y, ...)
-  local sp = SEL_PROMPT[but]
-  if sp then
-    local w = label(sp, x, y, btn(but))
-    if but == "lstickb" then w = w + _draw_button("special", x + w, y, ...) end
-    return w
+  if but == "rightPage" and ingame and not (leveling or info or menu or codex) and is_basic_mode() then
+    local dx = flr((icons(ICONS.rightPage, 0, 0, false, true) - 9) / 2)  -- the soul menu: tap L (plat_psp.c)
+    return icons(ICONS.unsafe, x + dx, y, ctrl_mode == "select_soul")
   end
-  if but ~= "info" then return _draw_button(but, x, y, ...) end
-  local sav = font()
-  font("pico")
-  rectfill(x, y, x + 24, y + 6, 1)
-  lprint("SELECT", x + 1, y + 1, 4)
-  font(sav)
-  return 8
+  local ic = ICONS[but]
+  if not ic then return _draw_button(but, x, y, ...) end
+  local w = icons(ic, x, y, but ~= "info" and btn(but))
+  if but == "lstickb" then w = w + 1 + _draw_button("special", x + w + 1, y, ...) end
+  if but == "info" then return 8 end
+  return w
 end
 
 -- D-pad snap between buttons (track_but_ctrl patch), the ftl-psp way. Each entry: b (button, w/h), x,y (centre).
@@ -180,6 +224,7 @@ local function but_frame()
   psp_force_aim = btn("force_aim")
   psp_still = mx == lmx and my == lmy and ctrl_mode == lcm and not (mcl or mcr or mlb)
   lmx, lmy, lcm = mx, my, ctrl_mode
+  psp_smx, psp_smy = mx, my   -- the mk_but patch also checks the cursor has not moved yet this frame
 end
 local _mk_but = mk_but
 local but_k = 0
@@ -190,9 +235,18 @@ function mk_but(...)
   return e
 end
 local _psp_update = _update
+-- a tap of L opens / closes the soul menu (plat_psp.c) when the game's R1-hold would open it
+local function soulkey_ok()
+  if not ingame or leveling or info or menu or codex or any_card_menu or not hero then return false end
+  if mode and mode.track_but then return false end
+  local c = ctrl_mode
+  if c == "select_soul" then return true end
+  return (c == "move" or c == "aim" or c == "move_soul") and souls ~= nil and #souls > 0
+end
 function _update(...)
   update_pan()
   but_frame()
+  psp_soulkey(soulkey_ok())
   return _psp_update(...)
 end
 
@@ -203,6 +257,25 @@ local function full_view(f)
   end
 end
 init_menu, init_credits = full_view(init_menu), full_view(init_credits)
+-- codex tabs (psp_src.lua): the PSP prompts (SEL pill + shoulder, 25 px) are wider than the PC glyph the 95 px tab
+-- was drawn around, and "ACHIEVEMENTS: 00%" plus its prompt ran past the tab onto the fireplace picture. Each tab
+-- is sized to its prompt + label (at least the original 95 px; the box sprite's middle is plain, so it is drawn as
+-- its left part plus as much of its right part as the width needs) and its hover box follows.
+function psp_codex_tab(e, x, y, bg, s, but)
+  local iw, tw = icons(ICONS[but], 0, 0, false, true), txtwidth(s)
+  local w = mid(95, iw + tw + 14, 140)
+  e.w = w
+  if bg then
+    sspr(0, 171, 50, 13, x, y)
+    sspr(145 - w, 171, w - 50, 13, x + 50, y)
+  end
+  local l = but == "leftPage"
+  local ix = l and x + 4 or x + w - 4 - iw
+  local tx0, tx1 = l and ix + iw + 3 or x + 4, l and x + w - 4 or ix - 3
+  lprint(s, flr((tx0 + tx1) / 2), y + 4, 4, 1)
+  pal()
+  draw_button(but, ix, y + 3)
+end
 local _init_codex = init_codex
 function init_codex(...)   -- laid out for 240x136 (psp_src.lua)
   psp_board_view()
@@ -222,10 +295,12 @@ if init_charnier then init_charnier = full_view(init_charnier) end
 
 -- ---------------------------------------------------------------- card slots: rows of 4 at 1x
 -- slot anchor in game px = PSP px / 2; a 24x32 card at 1x covers 12x16 game px
+-- 10 slots: rows of 4, 4 and 2, each row centred in its 56-px column (the short last row too)
 local function psp_slot_data(team, i)
   if i > 9 then return nil end
   local col, row = i % 4, flr(i / 4)
-  return { x = (team == 0 and 4 or 188) + col * 12, y = 4 + row * 16, team = team }
+  local n = min(4, 10 - row * 4)                    -- short last row: black cards left, white cards right (outer
+  return { x = (team == 0 and 4 or 188 + (4 - n) * 12) + col * 12, y = 4 + row * 16, team = team }  -- edges)
 end
 
 local function half_dr(f)
@@ -331,6 +406,14 @@ function psp_inter_passes(f)
     local special = not rov and not mode.no_shotgun and stack and stack.special and stack.special ~= "none"
     local a = (rov or mode.no_shotgun) and {} or psp_gds()
     local n = #a
+    -- with the special-ability icon in the right half: one column of up to 5, paging every 2.5 s when longer
+    if special and n > 5 then
+      local pages = ceil(n / 5)
+      local pg = flr(t / 150) % pages
+      local b = {}
+      for i = pg * 5 + 1, min(n, pg * 5 + 5) do add(b, a[i]) end
+      a, n = b, #b
+    end
     local two = n > 5
     local rows = two and ceil(n / 2) or n
     psp_stats = { part = 1, rows = rows, a = a }
@@ -386,23 +469,161 @@ function init_game(...)
 end
 
 
--- souls slots center on the board's midline; draw them 8 px lower so the "SOULS" label clears the
--- third row of enemy card slots
+-- right column under the white cards (y 53..103), all at 1x like the card slots: wands row at y 56 (Select+L hint
+-- at its left; on desktop they sit above the board, off the 136-px screen here), "SOULS" + the L hint at y 66,
+-- soul slots (12x16, up to 5) in one row at y 74. FLOOR stays at y 104.
+PSP_WAND_Y, PSP_SOUL_Y = 56, 74
+local function hint_w(ic) return icons(ic, 0, 0, false, true) end
 function psp_soul_pos(i, n)
-  local col, row, rows = i % 2, flr(i / 2), flr((n + 1) / 2)
-  local x = n == 1 and board_x + 8 * SQ + 7 or board_x + 8 * SQ + 2 + col * 26
-  return x, board.y + ymax * 8 - rows * 16 + row * 32, 30
+  local step = n >= 5 and 11 or 13
+  local w = (n - 1) * step + 12
+  return 212 - flr(w / 2) + i * step, PSP_SOUL_Y, 30
 end
+function psp_wand_pos(i, n)
+  local hw = hint_w(ICONS.leftPage)
+  local x0 = 212 - flr((hw + 2 + n * 9 - 1) / 2)
+  return x0 + hw + 2 + (n - i) * 9, PSP_WAND_Y, 30
+end
+local function nop() return 0 end
+-- the slot art at 1x; its "SOULS" label and button hint (drawn at 2x around it) are drawn here at full size,
+-- the empty slot's absolution text too (centred on its 1x spot)
 local _add_soul_slot = add_soul_slot
 function add_soul_slot(...)
   local r = { _add_soul_slot(...) }
   local sl = souls and souls[#souls]
-  if sl and sl.dr and not sl.psp_shifted then
+  if sl and sl.dr and not sl.psp_half then
     local d = sl.dr
-    sl.dr = function(e, x, y, ...) return d(e, x, y + 8, ...) end
-    sl.psp_shifted = true
+    sl.dr = function(e, x, y, ...)
+      local lp, db, pp = lprint, draw_button, pprint
+      local deferred
+      lprint, draw_button = nop, nop
+      pprint = function(str, px, py, ...)
+        deferred = { str, x + (px - x) / 2, y + (py - y) / 2, ... }
+      end
+      psp_half(x, y)
+      d(e, x, y, ...)
+      psp_half()
+      lprint, draw_button, pprint = lp, db, pp
+      if deferred then pp(unpack(deferred)) end
+      if e == souls[1] then
+        local hint = ingame and not (leveling or info) and is_basic_mode()
+        local tw = txtwidth(lang.souls)
+        local lx = 212 - flr((tw + (hint and 11 or 0)) / 2)
+        lprint(lang.souls, lx, y - 8, 2)
+        if hint then
+          local hx = lx + tw + 2
+          for p in all_pieces() do
+            if not p.bad and p.ready and not p.smoke_king then hx = hx + cyc(0, 2) break end
+          end
+          icons(ICONS.unsafe, hx, y - 9, ctrl_mode == "select_soul")
+        end
+      end
+    end
+    sl.psp_half = true
   end
   return unpack(r)
+end
+local _add_scepter = add_scepter
+function add_scepter(...)
+  local r = { _add_scepter(...) }
+  local e = scepters and scepters[#scepters]
+  if e and e.dr and not e.psp_half then
+    local d = e.dr
+    e.dr = function(e, x, y, ...)
+      local db = draw_button
+      draw_button = nop
+      psp_half(x, y)
+      d(e, x, y, ...)
+      psp_half()
+      draw_button = db
+      if e == scepters[#scepters] and ingame and not (menu or leveling or info) and is_basic_mode() then
+        icons(ICONS.leftPage, x - hint_w(ICONS.leftPage) - 2, y, btn("leftPage"))
+      end
+    end
+    e.psp_half = true
+  end
+  return unpack(r)
+end
+
+-- barrels row (inter.dr, psp_src.lua): when barrels + shotgun + reload hint would pass the board's edge, the
+-- barrels become one icon and "loaded/max"; returns the width the shotgun then sits after
+function psp_chamber_row(chmax, rch)
+  if chmax * 4 + 24 + 10 <= 52 then return nil end
+  local x, y = board.x, board.y - 19
+  local sav = font()
+  font("pico")
+  local s = rch .. "/" .. chmax
+  sspr(rch > 0 and 4 or 0, 56, 3, 7, x, y)
+  lprint(s, x + 4, y + 1, 4)
+  local w = 4 + txtwidth(s) + 1
+  font(sav)
+  return w
+end
+-- shells / folly shields / grenades row (inter.dr, psp_src.lua): when it would run past the 52 px before the
+-- board, groups turn into one icon and a count, step by step until it fits: shells "17/23", grenades "3/4",
+-- grenades "3", shields "2", shells "17"
+local AMMO_STEPS = { { 1, 1 }, { 3, 1 }, { 3, 2 }, { 2, 2 }, { 1, 2 } }
+function psp_ammo_row()
+  local bx, y = board.x, board.y - 10
+  local amax, gmax = stack.ammo_max, stack.grenades_max
+  local smax = SET.shields
+  if mode.id == "tutorial" then smax = 2 end
+  if mode.infinite_shield then smax = 1 end
+  -- widths: shells + 1 + shields [+ 1 + grenades]
+  local full = { amax * 4 - 1, smax * 6, gmax * 6 }
+  local function total(w) return w[1] + 1 + w[2] + (gmax > 0 and 1 + w[3] or 0) end
+  if total(full) <= 52 then return false end
+  local ram = ammo - wait_ammo
+  if mode.highlight_ammo and t % 60 < 30 then ram = 0 end
+  local rsh = shields
+  if inter.c_shield_lost and t % 6 < 3 then rsh = rsh + 1 end
+  if mode.highlight_shields and t % 60 < 30 then rsh = 0 end
+  local sav = font()
+  font("pico")
+  local cur, max_, icon = { ram, rsh, grenades }, { amax, smax, gmax }, { 3, 6, 6 }
+  local lvl, w = { 0, 0, 0 }, { full[1], full[2], full[3] }
+  local txt = {}
+  for _, st in ipairs(AMMO_STEPS) do
+    if total(w) <= 52 then break end
+    local k, l = st[1], st[2]
+    if not (k == 2 and mode.infinite_shield) and not (k == 3 and gmax == 0) then
+      local s = l == 1 and (cur[k] .. "/" .. max_[k]) or (cur[k] .. "")
+      local cw = icon[k] + 1 + txtwidth(s)
+      if cw < w[k] then w[k], lvl[k], txt[k] = cw, l, s end
+    end
+  end
+  local x = bx
+  -- shells
+  if lvl[1] > 0 then
+    sspr(ram > 0 and 4 or 0, 56, 3, 7, x, y)
+    lprint(txt[1], x + 4, y + 1, 4)
+  else
+    for i = 0, amax - 1 do sspr(i < ram and 4 or 0, 56, 3, 7, x + i * 4, y) end
+  end
+  x = x + w[1] + 1
+  -- shields
+  if mode.infinite_shield then
+    pal(5, 3)
+    sspr(32 + ((inter.c_shield_lost and t % 6 < 3) and 6 or 0), 64, 6, 7, x, y)
+    pal_rst()
+  elseif lvl[2] > 0 then
+    sspr(rsh > 0 and 32 or 38, 64, 6, 7, x, y)
+    lprint(txt[2], x + 7, y + 1, 4)
+  else
+    for i = 0, smax - 1 do sspr(i < rsh and 32 or 38, 64, 6, 7, x + i * 6, y) end
+  end
+  -- grenades
+  if gmax > 0 then
+    x = x + w[2] + 1
+    if lvl[3] > 0 then
+      sspr(grenades > 0 and 44 or 50, 64, 6, 7, x, y)
+      lprint(txt[3], x + 7, y + 1, 4)
+    else
+      for i = 0, gmax - 1 do sspr(i < grenades and 44 or 50, 64, 6, 7, x + i * 6, y) end
+    end
+  end
+  font(sav)
+  return true
 end
 
 -- ---------------------------------------------------------------- speed

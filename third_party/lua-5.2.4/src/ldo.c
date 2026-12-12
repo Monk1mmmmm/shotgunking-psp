@@ -532,7 +532,18 @@ static void resume (lua_State *L, void *ud) {
 }
 
 
+/* sugar (hwprof.c): the coroutine being run, for the PSP sampling profiler */
+void *volatile g_prof_L;
+static int lua_resume_ (lua_State *L, lua_State *from, int nargs);
 LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs) {
+  void *prev = g_prof_L;
+  int r;
+  g_prof_L = L;
+  r = lua_resume_(L, from, nargs);
+  g_prof_L = prev;
+  return r;
+}
+static int lua_resume_ (lua_State *L, lua_State *from, int nargs) {
   int status;
   int oldnny = L->nny;  /* save 'nny' */
   lua_lock(L);

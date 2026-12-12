@@ -74,18 +74,19 @@ int plat_key_from_name(const char *name) { (void)name; return 0; }
 /* script entries "frame:button[:len]" with button = a b x y start back lshoulder rshoulder up down left right
    or axis rx+ rx- ry+ ry- ltrig rtrig */
 typedef struct { int frame, len; char what[16]; } Press;
-static Press g_press[256];
+static Press g_press[16384];
 static int g_npress, g_poll_frame;
 
 void plat_headless_pad(int connected) { g_in.pad.connected = connected; g_in.pad.type = "PS4"; }
 void plat_headless_press(const char *spec)
 {
-    char buf[1024];
-    snprintf(buf, sizeof buf, "%s", spec);
-    for (char *t = strtok(buf, ","); t && g_npress < 256; t = strtok(NULL, ",")) {
+    char *buf = strdup(spec);                  /* long fuzz scripts: no fixed cap on the spec */
+    if (!buf) return;
+    for (char *t = strtok(buf, ","); t && g_npress < 16384; t = strtok(NULL, ",")) {
         Press p = {0, 2, ""};
         if (sscanf(t, "%d:%15[^:]:%d", &p.frame, p.what, &p.len) >= 2) g_press[g_npress++] = p;
     }
+    free(buf);
 }
 
 /* scripted mouse: "frame:x:y[:buttons]" (game pixels); holds until the next entry */
@@ -134,4 +135,5 @@ uint64_t plat_ticks_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 void plat_loading(int on) { (void)on; }
 void plat_loading_tick(void) {}
 void plat_gpu(int on) { (void)on; }
+void plat_gpu_stats(unsigned *waits, unsigned *us) { *waits = *us = 0; }
 void plat_shots(const char *spec) { (void)spec; }
