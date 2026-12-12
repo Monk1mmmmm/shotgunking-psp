@@ -418,4 +418,14 @@ return {
   { file = "code.lua", layout = true,
     old = '\tmMenu.x=cards[1].x+11\n\tmMenu.y=cards[1].y+26\n',
     new = '\tmMenu.x=cards[1].x+(PSP and 5 or 11)\n\tmMenu.y=cards[1].y+(PSP and 8 or 26)\n' },
+  -- board moves with the D-pad (move_ctrl): with plain king moves each of the 8 directions picks one square
+  -- around the hero. When cards add squares further out (jumps, extra moves), two squares can share a direction
+  -- and only the first one listed could ever be picked, so some highlighted squares were unreachable. Those
+  -- move sets now use the cursor walk (psp.lua psp_move_nav), which reaches every square.
+  { file = "code/gamepad.lua", layout = true,
+    old = '\tif range == 1 then\n',
+    new = '\tif range == 1 and not (PSP and psp_far_moves(moves, hsq)) then\n' },
+  { file = "code/gamepad.lua", layout = true,
+    old = '\t\tlocal bestv\n\t\tfor sq in all(pos) do\n',
+    new = '\t\tlocal bestv\n\t\tif PSP then pos={} best=psp_move_nav(moves,mCursor,dirX,dirY) end\n\t\tfor sq in all(pos) do\n' },
 }
