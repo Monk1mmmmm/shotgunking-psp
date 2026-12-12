@@ -108,7 +108,7 @@ return {
   -- board 4 px higher than the desktop's (MCH-h)/2+4 so the whole board and its bottom band fit 136 px
   { file = "code.lua", layout = true, all = true,
     old = 'board_y=(MCH-ymax*SQ)/2+4--+8', new = 'board_y=(MCH-ymax*SQ)/2+(PSP and 0 or 4)--+8' },
-  -- souls slots: two per row in the right column instead of one tall stack (keeps FLOOR and the rank badge clear)
+  -- souls slots: one row of 1x slots in the right column (psp.lua psp_soul_pos) instead of one tall stack
   { file = "code.lua", layout = true, all = true,
     old = 'mvt(sl,sl.x,board.y+ymax*8+i*32-#souls*16,30)',
     new = 'if PSP then mvt(sl,psp_soul_pos(i,#souls)) else mvt(sl,sl.x,board.y+ymax*8+i*32-#souls*16,30) end' },
@@ -375,6 +375,41 @@ return {
     old = '\tbutR.x = MCW-8-13\n\tbutR.y = 4\n\tbutR.dr=function(sl,x,y)\n',
     new = '\tbutR.x = PSP and 198 or MCW-8-13\n\tbutR.y = PSP and 41 or 4\n\tbutR.dr=function(sl,x,y)\n'
        .. '\t\tif PSP then if leveling and get_nb_cards(1) > 0 then psp_hint("rightPage",x,y) end return end\n' },
+  -- shells / shields / grenades row: too long for the 52 px left of the board -> counts (psp.lua psp_ammo_row)
+  { file = "code.lua", layout = true,
+    old = '\t\t\t-- AMMO\n', new = '\t\t\tif not (PSP and psp_ammo_row()) then\n\t\t\t-- AMMO\n' },
+  { file = "code.lua", layout = true,
+    old = '\n\t\t\t-- CHAMBER\n', new = '\n\t\t\tend\n\t\t\t-- CHAMBER\n' },
+  -- barrels: too many for the shotgun and its reload hint to fit -> a count (psp.lua psp_chamber_row)
+  { file = "code.lua", layout = true,
+    old = '\t\t\tfor i=0,chmax-1 do\n\t\t\t\tlocal y=board.y-19\n',
+    new = '\t\t\tlocal psp_cw = PSP and psp_chamber_row(chmax, rch)\n\t\t\tfor i=0,psp_cw and -1 or chmax-1 do\n\t\t\t\tlocal y=board.y-19\n' },
+  { file = "code.lua", layout = true,
+    old = '\t\t\tpal_rst()\n\t\t\t-- SHOTGUN\n',
+    new = '\t\t\tpal_rst()\n\t\t\tif psp_cw then chmax = psp_cw / 4 end\n\t\t\t-- SHOTGUN\n' },
+  -- wands and soul slots at 1x in the right column (psp.lua psp_wand_pos / psp_soul_pos): buttons, hint frames
+  -- and the virtual mouse sized to match
+  { file = "code.lua", layout = true,
+    old = 'mvt(e,board.x+SQ*8-i*16,board.y-18,30)',
+    new = 'if PSP then mvt(e,psp_wand_pos(i,#scepters)) else mvt(e,board.x+SQ*8-i*16,board.y-18,30) end' },
+  { file = "code.lua", layout = true,
+    old = 'local s=mk_hint_but(e.x,e.y,16,16,desc,{4,3})',
+    new = 'local s=mk_hint_but(e.x,e.y,PSP and 8 or 16,PSP and 8 or 16,desc,{4,3})' },
+  { file = "code.lua", layout = true,
+    old = 'local b=mk_but(e.x,e.y,16,16,f)',
+    new = 'local b=mk_but(e.x,e.y,PSP and 8 or 16,PSP and 8 or 16,f)' },
+  { file = "code.lua", layout = true,
+    old = 'local s=mk_hint_but(sl.x,sl.y,24,32,desc,{4,3},68,true)',
+    new = 'local s=mk_hint_but(sl.x,sl.y,PSP and 12 or 24,PSP and 16 or 32,desc,{4,3},68,true)' },
+  { file = "code.lua", layout = true,
+    old = 'if not MOUSE and hint_but==s then rect(x, y - off, x + 22, y + 30 - off, 5) end',
+    new = 'if not MOUSE and hint_but==s then if PSP then psp_half(x, y) end rect(x, y - off, x + 22, y + 30 - off, 5) if PSP then psp_half() end end' },
+  { file = "code.lua", layout = true,
+    old = 'local b=mk_but(sl.x,sl.y,24,32,bind(activate_soul,sl))',
+    new = 'local b=mk_but(sl.x,sl.y,PSP and 12 or 24,PSP and 16 or 32,bind(activate_soul,sl))' },
+  { file = "code/gamepad.lua", layout = true,
+    old = '\telseif ctrl_mode == "select_wand" then\n\t\tmx = mMenu.x + 8\n',
+    new = '\telseif ctrl_mode == "select_wand" then\n\t\tmx = mMenu.x + (PSP and 4 or 8)\n' },
   -- ask_card (Bold Plan, Sabotage...): pick buttons and the first cursor spot sized for the 1x slot cards
   -- (12x16, 12 px apart); at 24x32 each button covered the next cards too and the earlier card took the press
   { file = "code.lua", layout = true,

@@ -387,6 +387,14 @@ function psp_inter_passes(f)
     local special = not rov and not mode.no_shotgun and stack and stack.special and stack.special ~= "none"
     local a = (rov or mode.no_shotgun) and {} or psp_gds()
     local n = #a
+    -- with the special-ability icon in the right half: one column of up to 5, paging every 2.5 s when longer
+    if special and n > 5 then
+      local pages = ceil(n / 5)
+      local pg = flr(t / 150) % pages
+      local b = {}
+      for i = pg * 5 + 1, min(n, pg * 5 + 5) do add(b, a[i]) end
+      a, n = b, #b
+    end
     local two = n > 5
     local rows = two and ceil(n / 2) or n
     psp_stats = { part = 1, rows = rows, a = a }
@@ -442,23 +450,161 @@ function init_game(...)
 end
 
 
--- souls slots center on the board's midline; draw them 8 px lower so the "SOULS" label clears the
--- third row of enemy card slots
+-- right column under the white cards (y 53..103), all at 1x like the card slots: wands row at y 56 (Select+L hint
+-- at its left; on desktop they sit above the board, off the 136-px screen here), "SOULS" + the L hint at y 66,
+-- soul slots (12x16, up to 5) in one row at y 74. FLOOR stays at y 104.
+PSP_WAND_Y, PSP_SOUL_Y = 56, 74
+local function hint_w(ic) return icons(ic, 0, 0, false, true) end
 function psp_soul_pos(i, n)
-  local col, row, rows = i % 2, flr(i / 2), flr((n + 1) / 2)
-  local x = n == 1 and board_x + 8 * SQ + 7 or board_x + 8 * SQ + 2 + col * 26
-  return x, board.y + ymax * 8 - rows * 16 + row * 32, 30
+  local step = n >= 5 and 11 or 13
+  local w = (n - 1) * step + 12
+  return 212 - flr(w / 2) + i * step, PSP_SOUL_Y, 30
 end
+function psp_wand_pos(i, n)
+  local hw = hint_w(ICONS.leftPage)
+  local x0 = 212 - flr((hw + 2 + n * 9 - 1) / 2)
+  return x0 + hw + 2 + (n - i) * 9, PSP_WAND_Y, 30
+end
+local function nop() return 0 end
+-- the slot art at 1x; its "SOULS" label and button hint (drawn at 2x around it) are drawn here at full size,
+-- the empty slot's absolution text too (centred on its 1x spot)
 local _add_soul_slot = add_soul_slot
 function add_soul_slot(...)
   local r = { _add_soul_slot(...) }
   local sl = souls and souls[#souls]
-  if sl and sl.dr and not sl.psp_shifted then
+  if sl and sl.dr and not sl.psp_half then
     local d = sl.dr
-    sl.dr = function(e, x, y, ...) return d(e, x, y + 8, ...) end
-    sl.psp_shifted = true
+    sl.dr = function(e, x, y, ...)
+      local lp, db, pp = lprint, draw_button, pprint
+      local deferred
+      lprint, draw_button = nop, nop
+      pprint = function(str, px, py, ...)
+        deferred = { str, x + (px - x) / 2, y + (py - y) / 2, ... }
+      end
+      psp_half(x, y)
+      d(e, x, y, ...)
+      psp_half()
+      lprint, draw_button, pprint = lp, db, pp
+      if deferred then pp(unpack(deferred)) end
+      if e == souls[1] then
+        local hint = ingame and not (leveling or info) and is_basic_mode()
+        local tw = txtwidth(lang.souls)
+        local lx = 212 - flr((tw + (hint and 11 or 0)) / 2)
+        lprint(lang.souls, lx, y - 8, 2)
+        if hint then
+          local hx = lx + tw + 2
+          for p in all_pieces() do
+            if not p.bad and p.ready and not p.smoke_king then hx = hx + cyc(0, 2) break end
+          end
+          icons(ICONS.unsafe, hx, y - 9, ctrl_mode == "select_soul")
+        end
+      end
+    end
+    sl.psp_half = true
   end
   return unpack(r)
+end
+local _add_scepter = add_scepter
+function add_scepter(...)
+  local r = { _add_scepter(...) }
+  local e = scepters and scepters[#scepters]
+  if e and e.dr and not e.psp_half then
+    local d = e.dr
+    e.dr = function(e, x, y, ...)
+      local db = draw_button
+      draw_button = nop
+      psp_half(x, y)
+      d(e, x, y, ...)
+      psp_half()
+      draw_button = db
+      if e == scepters[#scepters] and ingame and not (menu or leveling or info) and is_basic_mode() then
+        icons(ICONS.leftPage, x - hint_w(ICONS.leftPage) - 2, y, btn("leftPage"))
+      end
+    end
+    e.psp_half = true
+  end
+  return unpack(r)
+end
+
+-- barrels row (inter.dr, psp_src.lua): when barrels + shotgun + reload hint would pass the board's edge, the
+-- barrels become one icon and "loaded/max"; returns the width the shotgun then sits after
+function psp_chamber_row(chmax, rch)
+  if chmax * 4 + 24 + 10 <= 52 then return nil end
+  local x, y = board.x, board.y - 19
+  local sav = font()
+  font("pico")
+  local s = rch .. "/" .. chmax
+  sspr(rch > 0 and 4 or 0, 56, 3, 7, x, y)
+  lprint(s, x + 4, y + 1, 4)
+  local w = 4 + txtwidth(s) + 1
+  font(sav)
+  return w
+end
+-- shells / folly shields / grenades row (inter.dr, psp_src.lua): when it would run past the 52 px before the
+-- board, groups turn into one icon and a count, step by step until it fits: shells "17/23", grenades "3/4",
+-- grenades "3", shields "2", shells "17"
+local AMMO_STEPS = { { 1, 1 }, { 3, 1 }, { 3, 2 }, { 2, 2 }, { 1, 2 } }
+function psp_ammo_row()
+  local bx, y = board.x, board.y - 10
+  local amax, gmax = stack.ammo_max, stack.grenades_max
+  local smax = SET.shields
+  if mode.id == "tutorial" then smax = 2 end
+  if mode.infinite_shield then smax = 1 end
+  -- widths: shells + 1 + shields [+ 1 + grenades]
+  local full = { amax * 4 - 1, smax * 6, gmax * 6 }
+  local function total(w) return w[1] + 1 + w[2] + (gmax > 0 and 1 + w[3] or 0) end
+  if total(full) <= 52 then return false end
+  local ram = ammo - wait_ammo
+  if mode.highlight_ammo and t % 60 < 30 then ram = 0 end
+  local rsh = shields
+  if inter.c_shield_lost and t % 6 < 3 then rsh = rsh + 1 end
+  if mode.highlight_shields and t % 60 < 30 then rsh = 0 end
+  local sav = font()
+  font("pico")
+  local cur, max_, icon = { ram, rsh, grenades }, { amax, smax, gmax }, { 3, 6, 6 }
+  local lvl, w = { 0, 0, 0 }, { full[1], full[2], full[3] }
+  local txt = {}
+  for _, st in ipairs(AMMO_STEPS) do
+    if total(w) <= 52 then break end
+    local k, l = st[1], st[2]
+    if not (k == 2 and mode.infinite_shield) and not (k == 3 and gmax == 0) then
+      local s = l == 1 and (cur[k] .. "/" .. max_[k]) or (cur[k] .. "")
+      local cw = icon[k] + 1 + txtwidth(s)
+      if cw < w[k] then w[k], lvl[k], txt[k] = cw, l, s end
+    end
+  end
+  local x = bx
+  -- shells
+  if lvl[1] > 0 then
+    sspr(ram > 0 and 4 or 0, 56, 3, 7, x, y)
+    lprint(txt[1], x + 4, y + 1, 4)
+  else
+    for i = 0, amax - 1 do sspr(i < ram and 4 or 0, 56, 3, 7, x + i * 4, y) end
+  end
+  x = x + w[1] + 1
+  -- shields
+  if mode.infinite_shield then
+    pal(5, 3)
+    sspr(32 + ((inter.c_shield_lost and t % 6 < 3) and 6 or 0), 64, 6, 7, x, y)
+    pal_rst()
+  elseif lvl[2] > 0 then
+    sspr(rsh > 0 and 32 or 38, 64, 6, 7, x, y)
+    lprint(txt[2], x + 7, y + 1, 4)
+  else
+    for i = 0, smax - 1 do sspr(i < rsh and 32 or 38, 64, 6, 7, x + i * 6, y) end
+  end
+  -- grenades
+  if gmax > 0 then
+    x = x + w[2] + 1
+    if lvl[3] > 0 then
+      sspr(grenades > 0 and 44 or 50, 64, 6, 7, x, y)
+      lprint(txt[3], x + 7, y + 1, 4)
+    else
+      for i = 0, gmax - 1 do sspr(i < grenades and 44 or 50, 64, 6, 7, x + i * 6, y) end
+    end
+  end
+  font(sav)
+  return true
 end
 
 -- ---------------------------------------------------------------- speed

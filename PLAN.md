@@ -63,6 +63,10 @@ bilinear, Scale3x, nearest, re-drawn fonts) was tried and rejected - see git his
   (x,y) -> used for cards/slots (rows of 4).
 - `runtime/lua/psp.lua`: board y=4; left column = player cards, shells/shotgun, stats/info panel;
   right column = enemy cards, souls, FLOOR, TURN/messages. inter.dr redrawn per HUD group (no game code copied).
+- Overflow rules (2026-12-12): souls (up to 5) and wands (up to 3) at 1x in the right column under the enemy
+  cards (wands are off screen above the board otherwise); a shells/shields/grenades or barrels row too long for
+  the 52 px before the board turns into icon + count; with a gun special the stats show 5 at a time, paging
+  every 2.5 s.
 - Next session, in order:
   1. Verify cards at 1x in slots (need a run with cards: script pad presses through a level-up, or give cards
      via a debug patch) and the level-up/card-choice screen.
