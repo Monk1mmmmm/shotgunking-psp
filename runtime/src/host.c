@@ -170,12 +170,13 @@ static void rec_push(lua_State *L, lua_CFunction f)
         }
     }
 }
-static int rec_wrap(lua_State *L)
+int rec_wrap_fn(lua_State *L)   /* rec_wrap; not static: hwprof.c looks through it */
 {
     lua_CFunction f = (lua_CFunction)lua_touserdata(L, lua_upvalueindex(1));
     if (g_rec_on) rec_push(L, f);
     return f(L);
 }
+#define rec_wrap rec_wrap_fn
 static int rec_listed(const char *name)
 {
     for (int i = 0; REC_NAMES[i]; i++) if (!strcmp(REC_NAMES[i], name)) return 1;
@@ -693,7 +694,7 @@ int host_init(int argc, char **argv)
 
     if (run_prelude_dir(L, prelude, nargs_start, argc, argv)) return -1;
     /* PSP: native versions of the prelude's list helpers (same semantics, no VM work per element) */
-    if (srcpatch && !nofast && luaL_dostring(L, "all=psp_all foreach=psp_foreach add=psp_add del=psp_del min=psp_min max=psp_max mid=psp_mid")) {
+    if (srcpatch && !nofast && luaL_dostring(L, "all=psp_all foreach=psp_foreach add=psp_add del=psp_del min=psp_min max=psp_max mid=psp_mid cos=psp_cos sin=psp_sin")) {
         fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
         lua_pop(L, 1);
     }

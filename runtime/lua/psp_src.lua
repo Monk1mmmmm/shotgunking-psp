@@ -12,7 +12,7 @@ return {
   { file = "code.lua",
     old = '\t\tif btn"force_aim" then return end\n\t\tif cancel_but then return end\n',
     new = '\t\tif psp_force_aim then return end\n\t\tif cancel_but then return end\n'
-       .. '\t\tif psp_still and not inside and (psp_fc + (e.psp_k or 0)) % 4 ~= 0 then return end\n' },
+       .. '\t\tif psp_still and not inside and mx==psp_smx and my==psp_smy and (psp_fc + (e.psp_k or 0)) % 4 ~= 0 then return end\n' },
   -- boot: the 3.5 s publisher intro can be skipped with X, O or Start after its first half second
   { file = "../../punkcake/punkcake_intro.lua", layout = true,
     old = '  while t() < startt + 3.5 do\n',
@@ -47,11 +47,12 @@ return {
     old = '\t\tfor e in all(ents) do exe(e.drs) end\n',
     new = '\t\tfor e in all(ents) do local f=e.drs if f then f() end end\n' },
   -- prerendered checkerboard: an entity drawn just before the squares copies the board's tiles in one go
-  -- (api_port.c psp_board_cache); squares then skip their own tile (a plain square draws nothing)
+  -- (api_port.c psp_board_cache); squares then skip their own tile (a plain square draws nothing). One per board:
+  -- the previous floor's is killed (it outlived its board: floor N drew the board N times)
   { file = "code.lua",
     old = '\t-- SQUARES\t\n\tlocal tempo=60\n\tsquares={}\t\n',
     new = '\t-- SQUARES\t\n\tlocal tempo=60\n\tsquares={}\t\n'
-       .. '\tif PSP and psp_board_cache then local bc=mke() bc.dp=DP_BOARD bc.dr=function() psp_bc_on=psp_board_cache(squares) psp_sq_hide(squares,psp_bc_on) end end\n' },
+       .. '\tif PSP and psp_board_cache then if psp_bc_ent then kl(psp_bc_ent) end local bc=mke() psp_bc_ent=bc bc.dp=DP_BOARD bc.dr=function() if bc~=psp_bc_ent then return end psp_bc_on=psp_board_cache(squares) psp_sq_hide(squares,psp_bc_on) end end\n' },
   { file = "code.lua",   -- with the copy on, a square's own tile stops at 16 rows (the next square covers the rest)
     old = '\t\t\tspr(fr,x,y,1,1+3/16)\n',
     new = '\t\t\tspr(fr,x,y,1,(psp_bc_on and sq.py<ymax-1) and 1 or 1+3/16)\n' },
@@ -299,7 +300,7 @@ return {
     old = 'hero.an+(get_spread()/720)*',
     new = 'hero.an+psp_csp*' },
   -- the AI sorts its candidate moves by score with custom_sort, an insertion sort that calls the key function twice
-  -- per comparison; psp_ksort (psp.lua) computes each key once and makes the same swaps (the key is -gr.score)
+  -- per comparison; psp_ksort (native) computes each key once and makes the same swaps (the key is -gr.score)
   { file = "code.lua", all = true,
     old = 'custom_sort(grids,f)',
     new = 'psp_ksort(grids,f)' },
@@ -318,4 +319,68 @@ return {
   { file = "code.lua",
     old = '\tlocal a={}\n\tfor i=0,15 do add(a,{}) end\n\tfor e in all(ents) do \n\t\tadd(a[e.dp+1],e) \n\tend\t\n',
     new = '\tlocal a=psp_buckets(ents)\n' },
+  -- new_turn sorts the ~50 free squares by distance + danger with custom_sort (each key twice per comparison;
+  -- about a third of every enemy-turn hitch): native psp_ksort, same order. draw_game's y-sort, the same, each frame.
+  { file = "code.lua",
+    old = '\tshuffle(spots)\n\tcustom_sort(spots,f)\n',
+    new = '\tshuffle(spots)\n\tpsp_ksort(spots,f)\n' },
+  { file = "code.lua",
+    old = '\tcustom_sort(a,function(e) return e.y+(e.ysort_dy or 0) end)\n',
+    new = '\tpsp_ksort(a,function(e) return e.y+(e.ysort_dy or 0) end)\n' },
+  -- mk_but: ~70 buttons on the board each run a Lua upd every frame that, for a button not hovered and not under
+  -- the cursor, does nothing. The button's box and 'inside' are mirrored into fields so that upe (api_port.c
+  -- but_idle) can see that case and skip the call.
+  { file = "code.lua",
+    old = '\tlocal inside=false\n\te.upd=function()\n',
+    new = '\tlocal inside=false\n\te.psp_bx,e.psp_by,e.psp_bw,e.psp_bh=x,y,w,h\n\te.upd=function()\n' },
+  { file = "code.lua",
+    old = '\t\tinside=ins\n',
+    new = '\t\tinside=ins e.psp_in=ins\n' },
+  { file = "code.lua",
+    old = '\t\t\tcancel_but=1\n\t\tend\n\n\tend\n\tif SHOW_BUTS then\n',
+    new = '\t\t\tcancel_but=1\n\t\tend\n\n\tend\n\te.psp_bupd=e.upd\n\tif SHOW_BUTS then\n' },
+  -- level start (card pick, ~1 s on the PSP): pick() asks is_card_available for each of the ~100 cards in the
+  -- pool, and each call rebuilt the same needs table from every owned card and re-split each card key with
+  -- parse_effect. Inside one pick (psp.lua sets psp_in_pick) the needs are built once for the same 'others'.
+  { file = "code.lua",
+    old = 'function is_card_available(ca,others)\n\tothers=others or {}\n',
+    new = 'function is_card_available(ca,others)\n\tlocal psp_o0=others\n\tothers=others or {}\n' },
+  { file = "code.lua",
+    old = '\tcompile_needs(get_all_cards(true))\n\tcompile_needs(others)\n',
+    new = '\tif psp_in_pick and psp_needs and psp_needs_o==psp_o0 then all_needs=psp_needs else\n'
+       .. '\tcompile_needs(get_all_cards(true))\n\tcompile_needs(others)\n'
+       .. '\tif psp_in_pick then psp_needs,psp_needs_o=all_needs,psp_o0 end end\n' },
+  -- its "NEEDS + NO" loop goes over every field of the card, but only a key with a "need" part can do anything
+  -- (parse_effect never sets targets.no) and every exit is 'return false', so the order does not matter:
+  -- psp_need_kv lists just the fields whose key contains "need"
+  { file = "code.lua",
+    old = '\tfor k,v in pairs(ca) do\n\t\tlocal kk=k\n\t\tlocal k,targets=parse_effect(k)\n',
+    new = '\tlocal psp_nk=psp_need_kv(ca)\n\tfor psp_i=1,#psp_nk,2 do local k,v=psp_nk[psp_i],psp_nk[psp_i+1]\n\t\tlocal kk=k\n\t\tlocal k,targets=parse_effect(k)\n' },
+  -- pal_inc (each square while the board builds or sinks, pieces flashing): 10 sget/mid/pal rounds in Lua -> native
+  { file = "code.lua",
+    old = 'function pal_inc(k)\n\tfor i=0,9 do pal(i,sget(16+i,mid(1,4+k,8))) end\nend',
+    new = 'function pal_inc(k)\n\tif psp_pal_inc(k) then return end\n\tfor i=0,9 do pal(i,sget(16+i,mid(1,4+k,8))) end\nend' },
+  -- board squares' upd (64 calls a frame): only plague or 2+ shells on the square do anything; upe skips the
+  -- call otherwise (api_port.c sq_idle)
+  { file = "code.lua",
+    old = '\t\tsq.dr=function(sq,x,y)\n\t\t\tif not (psp_sqg',
+    new = '\t\tsq.psp_squpd=sq.upd\n\t\tsq.dr=function(sq,x,y)\n\t\t\tif not (psp_sqg' },
+  -- level-up / Select prompts of the card panels: in the corner the short last row leaves free, next to the board
+  -- (at the panels' top-left they were under the cards); psp_hint centres them on x
+  { file = "code.lua", layout = true,
+    old = '\tbutL.x = 8\n\tbutL.y = 4\n\tbutL.dr=function(sl,x,y)\n\t\tif get_nb_cards(0) == 0 then return end\n',
+    new = '\tbutL.x = PSP and 42 or 8\n\tbutL.y = PSP and 41 or 4\n\tbutL.dr=function(sl,x,y)\n\t\tif get_nb_cards(0) == 0 and not (PSP and not leveling and get_nb_cards(1) > 0) then return end\n'
+       .. '\t\tif PSP then psp_hint(leveling and "leftPage" or "info",x,y) return end\n' },
+  { file = "code.lua", layout = true,
+    old = '\tbutR.x = MCW-8-13\n\tbutR.y = 4\n\tbutR.dr=function(sl,x,y)\n',
+    new = '\tbutR.x = PSP and 198 or MCW-8-13\n\tbutR.y = PSP and 41 or 4\n\tbutR.dr=function(sl,x,y)\n'
+       .. '\t\tif PSP then if leveling and get_nb_cards(1) > 0 then psp_hint("rightPage",x,y) end return end\n' },
+  -- ask_card (Bold Plan, Sabotage...): pick buttons and the first cursor spot sized for the 1x slot cards
+  -- (12x16, 12 px apart); at 24x32 each button covered the next cards too and the earlier card took the press
+  { file = "code.lua", layout = true,
+    old = '\t\tlocal b=mk_but(sl.ca.x,sl.ca.y,24,32,f)\n',
+    new = '\t\tlocal b=mk_but(sl.ca.x,sl.ca.y,PSP and 12 or 24,PSP and 16 or 32,f)\n' },
+  { file = "code.lua", layout = true,
+    old = '\tmMenu.x=cards[1].x+11\n\tmMenu.y=cards[1].y+26\n',
+    new = '\tmMenu.x=cards[1].x+(PSP and 5 or 11)\n\tmMenu.y=cards[1].y+(PSP and 8 or 26)\n' },
 }

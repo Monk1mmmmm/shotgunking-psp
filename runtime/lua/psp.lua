@@ -16,8 +16,9 @@ local OFF = -1000            -- coordinate that puts a HUD group off screen
 -- window of it that follows the gamepad's virtual cursor (mx,my), the point the game moves to the selected item.
 PSP_BDIRS = {0,0,1,0,1,1,0,1}   -- the bullet hit test's corner offsets (read only)
 
--- custom_sort (toolkit) with each key computed once: same comparisons, same swaps, for a pure key function
-function psp_ksort(a, f)
+-- custom_sort (toolkit) with each key computed once: same comparisons, same swaps, for a pure key function.
+-- psp_ksort is native (api_port.c) and falls back to this one when a key is not a number.
+function psp_ksort_lua(a, f)
   local n, k = #a, {}
   for i = 1, n do k[i] = f(a[i]) end
   for i = 1, n do
@@ -28,6 +29,16 @@ function psp_ksort(a, f)
       j = j - 1
     end
   end
+end
+
+-- card pick (psp_src.lua): the needs table is built once per pick() call
+psp_in_pick = false
+local _pick = pick
+function pick(...)
+  psp_in_pick, psp_needs, psp_needs_o = true, nil, nil
+  local r = _pick(...)
+  psp_in_pick, psp_needs, psp_needs_o = false, nil, nil
+  return r
 end
 
 local function psp_set_view(w, h)
@@ -96,19 +107,55 @@ local function update_pan()
   if abs(pan_ty - pan_y) < .5 then pan_y = pan_ty end
   psp_pan(pan_x, pan_y)
 end
--- "info" is Select on the PSP; the PS4 glyph set shows a (dithered) touchpad for it: print SELECT instead
 local _draw_button = draw_button
--- PSP buttons the PS4 glyph set gets wrong, drawn as small labels: L1 / R1 are Select+L / Select+R, the
--- triggers are plain L / R (the glyphs say L2 / R2), L3 (danger display) is Select+Square, Options is Start
-local SEL_PROMPT = { leftPage = "SEL+L", rightPage = "SEL+R", shoot = "R", unsafe = "L", lstickb = "SEL+", pause = "START" }
-local function label(sp, x, y, on)
+-- PSP button icons (the ftl-psp way, drawn with primitives, pico font): L / R are shoulder tabs (outer top
+-- corner cut), SELECT / START are pills. A Select chord is the SEL pill then the shoulder. Lit (5) while held.
+local IC_FILL, IC_RIM = 1, 3
+local function ic_pill(s, x, y, on)
+  local w = txtwidth(s) + 3
+  rectfill(x + 1, y, x + w - 2, y + 6, IC_RIM)
+  rectfill(x, y + 1, x + w - 1, y + 5, IC_RIM)
+  rectfill(x + 1, y + 1, x + w - 2, y + 5, IC_FILL)
+  lprint(s, x + 2, y + 1, on and 5 or 4)
+  return w
+end
+local function ic_shoulder(s, x, y, on)
+  local l = s == "L"
+  rectfill(x, y + 2, x + 8, y + 5, IC_RIM)                 -- 9x7 tab, 2 px cut on the outer top corner
+  rectfill(l and x + 1 or x, y + 1, l and x + 8 or x + 7, y + 1, IC_RIM)
+  rectfill(l and x + 2 or x, y, l and x + 8 or x + 6, y, IC_RIM)
+  rectfill(x + 1, y + 6, x + 7, y + 6, IC_RIM)
+  rectfill(x + 1, y + 2, x + 7, y + 5, IC_FILL)
+  rectfill(l and x + 2 or x + 1, y + 1, l and x + 7 or x + 6, y + 1, IC_FILL)
+  lprint(s, x + 3, y + 1, on and 5 or 4)
+  return 9
+end
+-- icon sets per game button: {kind, text}; "info" is Select (the PS4 set shows a dithered touchpad), L1 / R1 are
+-- Select+L / Select+R, the triggers are plain L / R (the glyphs say L2 / R2), L3 (danger display) is
+-- Select+Square, Options is Start
+local ICONS = {
+  leftPage = { "p", "SEL", "s", "L" }, rightPage = { "p", "SEL", "s", "R" }, shoot = { "s", "R" }, unsafe = { "s", "L" },
+  lstickb = { "p", "SEL" }, pause = { "p", "START" }, info = { "p", "SELECT" },
+}
+local function icons(ic, x, y, on, dry)
   local sav = font()
   font("pico")
-  local w = txtwidth(sp)
-  rectfill(x, y, x + w + 1, y + 6, 1)
-  lprint(sp, x + 1, y + 1, on and 5 or 4)
+  local w = 0
+  for i = 1, #ic, 2 do
+    if w > 0 then w = w + 1 end
+    if ic[i] == "s" then w = w + (dry and 9 or ic_shoulder(ic[i + 1], x + w, y, on))
+    else w = w + (dry and txtwidth(ic[i + 1]) + 3 or ic_pill(ic[i + 1], x + w, y, on)) end
+  end
   font(sav)
-  return w + 2
+  return w
+end
+-- centred icon prompt (card panels' free corner during level-up / Select to read cards)
+function psp_hint(but, cx, y)
+  local ic = ICONS[but]
+  return icons(ic, cx - flr(icons(ic, 0, 0, false, true) / 2), y, btn(but))
+end
+local function label(sp, x, y, on)
+  return icons({ "p", sp }, x, y, on)
 end
 local _draw_stick = draw_stick
 -- the left stick is the D-pad on the PSP (the nub is the right stick)
@@ -117,19 +164,16 @@ function draw_stick(stick, x, y, ...)
   return _draw_stick(stick, x, y, ...)
 end
 function draw_button(but, x, y, ...)
-  local sp = SEL_PROMPT[but]
-  if sp then
-    local w = label(sp, x, y, btn(but))
-    if but == "lstickb" then w = w + _draw_button("special", x + w, y, ...) end
-    return w
+  if but == "rightPage" and ingame and not (leveling or info or menu or codex) and is_basic_mode() then
+    local dx = flr((icons(ICONS.rightPage, 0, 0, false, true) - 9) / 2)  -- the soul menu: tap L (plat_psp.c)
+    return icons(ICONS.unsafe, x + dx, y, ctrl_mode == "select_soul")
   end
-  if but ~= "info" then return _draw_button(but, x, y, ...) end
-  local sav = font()
-  font("pico")
-  rectfill(x, y, x + 24, y + 6, 1)
-  lprint("SELECT", x + 1, y + 1, 4)
-  font(sav)
-  return 8
+  local ic = ICONS[but]
+  if not ic then return _draw_button(but, x, y, ...) end
+  local w = icons(ic, x, y, but ~= "info" and btn(but))
+  if but == "lstickb" then w = w + 1 + _draw_button("special", x + w + 1, y, ...) end
+  if but == "info" then return 8 end
+  return w
 end
 
 -- D-pad snap between buttons (track_but_ctrl patch), the ftl-psp way. Each entry: b (button, w/h), x,y (centre).
@@ -180,6 +224,7 @@ local function but_frame()
   psp_force_aim = btn("force_aim")
   psp_still = mx == lmx and my == lmy and ctrl_mode == lcm and not (mcl or mcr or mlb)
   lmx, lmy, lcm = mx, my, ctrl_mode
+  psp_smx, psp_smy = mx, my   -- the mk_but patch also checks the cursor has not moved yet this frame
 end
 local _mk_but = mk_but
 local but_k = 0
@@ -190,9 +235,18 @@ function mk_but(...)
   return e
 end
 local _psp_update = _update
+-- a tap of L opens / closes the soul menu (plat_psp.c) when the game's R1-hold would open it
+local function soulkey_ok()
+  if not ingame or leveling or info or menu or codex or any_card_menu or not hero then return false end
+  if mode and mode.track_but then return false end
+  local c = ctrl_mode
+  if c == "select_soul" then return true end
+  return (c == "move" or c == "aim" or c == "move_soul") and souls ~= nil and #souls > 0
+end
 function _update(...)
   update_pan()
   but_frame()
+  psp_soulkey(soulkey_ok())
   return _psp_update(...)
 end
 
@@ -222,10 +276,12 @@ if init_charnier then init_charnier = full_view(init_charnier) end
 
 -- ---------------------------------------------------------------- card slots: rows of 4 at 1x
 -- slot anchor in game px = PSP px / 2; a 24x32 card at 1x covers 12x16 game px
+-- 10 slots: rows of 4, 4 and 2, each row centred in its 56-px column (the short last row too)
 local function psp_slot_data(team, i)
   if i > 9 then return nil end
   local col, row = i % 4, flr(i / 4)
-  return { x = (team == 0 and 4 or 188) + col * 12, y = 4 + row * 16, team = team }
+  local n = min(4, 10 - row * 4)                    -- short last row: black cards left, white cards right (outer
+  return { x = (team == 0 and 4 or 188 + (4 - n) * 12) + col * 12, y = 4 + row * 16, team = team }  -- edges)
 end
 
 local function half_dr(f)

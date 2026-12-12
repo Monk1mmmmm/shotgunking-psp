@@ -1174,10 +1174,14 @@ void luaC_forcestep (lua_State *L) {
 /*
 ** performs a basic GC step only if collector is running
 */
+/* sugar (hwprof.c): set while the collector runs, for the PSP sampling profiler */
+volatile int g_lua_gc_on;
 void luaC_step (lua_State *L) {
   global_State *g = G(L);
+  g_lua_gc_on++;
   if (g->gcrunning) luaC_forcestep(L);
   else luaE_setdebt(g, -GCSTEPSIZE);  /* avoid being called too often */
+  g_lua_gc_on--;
 }
 
 
@@ -1189,6 +1193,7 @@ void luaC_step (lua_State *L) {
 void luaC_fullgc (lua_State *L, int isemergency) {
   global_State *g = G(L);
   int origkind = g->gckind;
+  g_lua_gc_on++;
   lua_assert(origkind != KGC_EMERGENCY);
   if (isemergency)  /* do not run finalizers during emergency GC */
     g->gckind = KGC_EMERGENCY;
@@ -1213,6 +1218,7 @@ void luaC_fullgc (lua_State *L, int isemergency) {
   setpause(g, gettotalbytes(g));
   if (!isemergency)   /* do not run finalizers during emergency GC */
     callallpendingfinalizers(L, 1);
+  g_lua_gc_on--;
 }
 
 /* }====================================================== */

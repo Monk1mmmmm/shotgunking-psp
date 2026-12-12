@@ -74,8 +74,10 @@ static int l_sfx(lua_State *L)
     return 1;
 }
 
+int g_nomusic;   /* --nomusic: test switch (music calls do nothing) */
 static int l_music(lua_State *L)
 {
+    if (g_nomusic) { lua_pushinteger(L, -1); return 1; }
     if (lua_gettop(L) == 0) { audio_music_stop_all(); return 0; }
     Sample *s = NULL;
     if (lua_isstring(L, 1) && *lua_tostring(L, 1)) {
@@ -93,6 +95,7 @@ static int l_music(lua_State *L)
 
 static int l_nxtmusic(lua_State *L)
 {
+    if (g_nomusic) { lua_pushinteger(L, -1); return 1; }
     Sample *s = audio_find(1, luaL_checkstring(L, 1));
     int ch = lua_isnoneornil(L, 2) ? -1 : (int)lua_tonumber(L, 2);
     if (ch > 16) { fprintf(stderr, "[error] nxtmusic call failed: %d is not a valid channel.\n", ch); lua_pushinteger(L, -1); return 1; }

@@ -100,8 +100,25 @@ static int bc_state_same(void)
            !memcmp(g_bc.drawpal, ST->drawpal, 256) && !memcmp(g_bc.palt, ST->palt, 256) &&
            !memcmp(g_bc.sfillp, ST->sfillp, sizeof g_bc.sfillp);
 }
+/* the squares' fields, read straight from the table (keys interned once) unless it has an __index */
+enum { BK_DEEP, BK_DCX, BK_DCY, BK_X, BK_Y, BK_CL, BK_MOAT, BK_N };
+static TString *bc_k[BK_N];
+static void bc_field(lua_State *L, int t, int k)
+{
+    static const char *const nm[BK_N] = {"c_deep", "dcx", "dcy", "x", "y", "cl", "moat"};
+    const TValue *o = L->ci->func + t;
+    Table *mt = hvalue(o)->metatable;
+    if (mt && fasttm(L, mt, TM_INDEX)) { lua_getfield(L, t, nm[k]); return; }
+    setobj2s(L, L->top, luaH_getstr(hvalue(o), bc_k[k])); api_incr_top(L);
+}
 static int l_psp_board_cache(lua_State *L)
 {
+    if (!bc_k[0]) {
+        static const char *const nm[BK_N] = {"c_deep", "dcx", "dcy", "x", "y", "cl", "moat"};
+        lua_createtable(L, BK_N, 0);
+        for (int k = 0; k < BK_N; k++) { lua_pushstring(L, nm[k]); bc_k[k] = rawtsvalue(L->top - 1); lua_rawseti(L, -2, k + 1); }
+        luaL_ref(L, LUA_REGISTRYINDEX);
+    }
     luaL_checktype(L, 1, LUA_TTABLE);
     Surface *T = ST->target;
     int n = (int)luaL_len(L, 1);
@@ -113,13 +130,13 @@ static int l_psp_board_cache(lua_State *L)
         lua_rawgeti(L, 1, i + 1);
         int sq = lua_gettop(L);
         if (!lua_istable(L, sq)) { lua_pushboolean(L, 0); return 1; }
-        lua_getfield(L, sq, "c_deep"); lua_getfield(L, sq, "dcx"); lua_getfield(L, sq, "dcy");
+        bc_field(L, sq, BK_DEEP); bc_field(L, sq, BK_DCX); bc_field(L, sq, BK_DCY);
         int bad = lua_toboolean(L, -3) || lua_tonumber(L, -2) != 0 || lua_tonumber(L, -1) != 0;
         lua_pop(L, 3);
         if (bad) { lua_pushboolean(L, 0); return 1; }
-        lua_getfield(L, sq, "x"); lua_getfield(L, sq, "y"); lua_getfield(L, sq, "cl"); lua_getfield(L, sq, "moat");
-        xs[i] = (int)floor(lua_tonumber(L, -4));
-        ys[i] = (int)floor(lua_tonumber(L, -3));
+        bc_field(L, sq, BK_X); bc_field(L, sq, BK_Y); bc_field(L, sq, BK_CL); bc_field(L, sq, BK_MOAT);
+        xs[i] = (int)l_mathop(floor)(lua_tonumber(L, -4));
+        ys[i] = (int)l_mathop(floor)(lua_tonumber(L, -3));
         frs[i] = (lua_toboolean(L, -1) ? 28 : 30) + (int)lua_tonumber(L, -2);
         lua_settop(L, sq - 1);
         sig = (sig ^ (uint32_t)xs[i]) * 16777619u; sig = (sig ^ (uint32_t)ys[i]) * 16777619u;
@@ -193,6 +210,14 @@ static int is_ckey(lua_State *L, int i)
     return kl >= 2 && k[0] == 'c' && k[1] == '_';
 }
 static void push_cmark(lua_State *L) { lua_getfield(L, LUA_REGISTRYINDEX, "psp_cmark"); }
+/* the tracking metatable and the mark set, cached (both stay anchored in the registry once made) */
+static Table *g_cmt, *g_cmark;
+/* 1 when psp_counters(e) would return at once: e tracked and not marked (most entities, every frame) */
+static int counters_idle(const TValue *e)
+{
+    if (!g_cmt || !ttistable(e) || hvalue(e)->metatable != g_cmt) return 0;
+    return l_isfalse(luaH_get(g_cmark, e));
+}
 static int l_cnew(lua_State *L)   /* __newindex(t, k, v) */
 {
     lua_settop(L, 3);
@@ -211,6 +236,7 @@ static int tracked(lua_State *L, int t)
 static int l_psp_counters(lua_State *L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
+    if (counters_idle(L->ci->func + 1)) return 0;
     lua_settop(L, 2);
     int tr = tracked(L, 1);
     if (tr) {
@@ -250,6 +276,9 @@ static int l_psp_track(lua_State *L)
         lua_newtable(L); lua_pushstring(L, "k"); lua_setfield(L, -2, "__mode");
         lua_setmetatable(L, -2);
         lua_setfield(L, LUA_REGISTRYINDEX, "psp_cmark");
+        lua_getfield(L, LUA_REGISTRYINDEX, "psp_cmt"); g_cmt = hvalue(L->top - 1);
+        lua_getfield(L, LUA_REGISTRYINDEX, "psp_cmark"); g_cmark = hvalue(L->top - 1);
+        lua_pop(L, 2);
     }
     lua_setmetatable(L, 1);
     lua_pushnil(L);
@@ -267,9 +296,51 @@ static void argtype(lua_State *L, int i, int t, const char *fn)
         luaL_error(L, "bad argument #%d to '%s' (%s expected, got %s)", i, fn, lua_typename(L, t), luaL_typename(L, i));
 }
 
+/* ar[i] and sav == ar[i] straight on the table when nothing can differ from the API path: no __index on ar,
+   and the equality needs no __eq (fast_eq -1: take the API path) */
+static int plain_arr(lua_State *L, const TValue *t)
+{
+    return ttistable(t) && (!hvalue(t)->metatable || !fasttm(L, hvalue(t)->metatable, TM_INDEX));
+}
+static int fast_eq(lua_State *L, const TValue *a, const TValue *b)
+{
+    if (luaV_rawequalobj(a, b)) return 1;
+    if (!ttisequal(a, b)) return 0;
+    if (ttistable(a)) {
+        if ((hvalue(a)->metatable && fasttm(L, hvalue(a)->metatable, TM_EQ)) ||
+            (hvalue(b)->metatable && fasttm(L, hvalue(b)->metatable, TM_EQ))) return -1;
+        return 0;
+    }
+    if (ttisuserdata(a)) return -1;
+    return 0;
+}
+/* the next all()/foreach element: *i and *sav as the Lua loop keeps them; 0 when the API path must run */
+static int fast_next(lua_State *L, const TValue *t, lua_Integer *i, const TValue *sav, const TValue **out)
+{
+    if (!plain_arr(L, t) || *i < 1 || *i >= 0x7fffffff) return 0;
+    const TValue *v = luaH_getint(hvalue(t), (int)*i);
+    int eq = fast_eq(L, sav, v);
+    if (eq < 0) return 0;
+    if (eq) { ++*i; v = luaH_getint(hvalue(t), (int)*i); }
+    *out = v;
+    return 1;
+}
+
 /* all(): if sav == ar[i] then i = i + 1 end; sav = ar[i]; return sav */
 static int all_step(lua_State *L)
 {
+    CClosure *cl = clCvalue(L->ci->func);
+    if (ttisnumber(&cl->upvalue[1])) {
+        lua_Integer fi = (lua_Integer)nvalue(&cl->upvalue[1]);
+        const TValue *v;
+        if ((lua_Number)fi == nvalue(&cl->upvalue[1]) && fast_next(L, &cl->upvalue[0], &fi, &cl->upvalue[2], &v)) {
+            setnvalue(&cl->upvalue[1], (lua_Number)fi);
+            setobj(L, &cl->upvalue[2], v);
+            luaC_barrier(L, cl, v);
+            setobj2s(L, L->top, v); api_incr_top(L);
+            return 1;
+        }
+    }
     lua_Integer i = lua_tointeger(L, lua_upvalueindex(2));
     lua_pushinteger(L, i);
     lua_gettable(L, lua_upvalueindex(1));
@@ -303,6 +374,15 @@ static int l_foreach(lua_State *L)
     lua_pushnil(L);                         /* 3: sav */
     lua_Integer i = 1;
     for (;;) {
+        const TValue *v;
+        if (fast_next(L, L->ci->func + 1, &i, L->ci->func + 3, &v)) {
+            setobj2s(L, L->ci->func + 3, v);
+            if (ttisnil(v)) return 0;
+            lua_pushvalue(L, 2);
+            lua_pushvalue(L, 3);
+            lua_call(L, 1, 0);
+            continue;
+        }
         lua_pushinteger(L, i);
         lua_gettable(L, 1);                 /* 4: ar[i] */
         if (lua_compare(L, 3, 4, LUA_OPEQ)) {
@@ -1002,6 +1082,117 @@ static int l_psp_mid(lua_State *L)
 }
 
 
+/* the prelude's cos/sin (PICO-8 turns, a polynomial on |a| mod 1), same operations in the same order:
+   p = |4*(|a| % 1) - 2| - 1; c1*p - c2*p^3 + c3*p^5 - c4*p^7, clamped to [-1, 1]; sin(a) = cos(a - 0.25) */
+static lua_Number pico_fcos(lua_Number a)
+{
+    lua_Number aa = l_mathop(fabs)(a);
+    lua_Number m = aa - l_mathop(floor)(aa / 1) * 1;   /* Lua's % (luai_nummod) */
+    lua_Number p = l_mathop(fabs)(4 * m - 2) - 1;
+    lua_Number pp = p * p;
+    lua_Number r = l_mathop(1.5707963267948965580e+00) * p - l_mathop(6.4581411791873211126e-01) * pp * p
+                 + l_mathop(7.9239255452774770561e-02) * pp * pp * p - l_mathop(4.2214643289391062808e-03) * pp * pp * pp * p;
+    return r < -1 ? -1 : r > 1 ? 1 : r;
+}
+static int l_psp_cos(lua_State *L) { lua_pushnumber(L, pico_fcos(mm_num(L, 1))); return 1; }
+static int l_psp_sin(lua_State *L) { lua_pushnumber(L, pico_fcos(mm_num(L, 1) - (lua_Number)0.25)); return 1; }
+
+/* psp_need_kv(t) -> {k1, v1, k2, v2, ...}: the fields of t whose key is a string containing "need", in next() order
+   (is_card_available's loop over a card's fields, where no other key has an effect) */
+static int l_psp_need_kv(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_newtable(L);
+    int n = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 1)) {
+        if (lua_type(L, -2) == LUA_TSTRING && strstr(lua_tostring(L, -2), "need")) {
+            lua_pushvalue(L, -2); lua_rawseti(L, 2, ++n);
+            lua_pushvalue(L, -1); lua_rawseti(L, 2, ++n);
+        }
+        lua_pop(L, 1);
+    }
+    return 1;
+}
+
+/* psp_soulkey(ok): whether a tap of L may open the soul menu now (plat_psp.c) */
+#ifdef __PSP__
+extern int g_soulkey_ok;
+#else
+static int g_soulkey_ok;
+#endif
+static int l_psp_soulkey(lua_State *L) { g_soulkey_ok = lua_toboolean(L, 1); return 0; }
+
+/* psp_pal_inc(k): the game's pal_inc -- for i=0,9 do pal(i, sget(16+i, mid(1, 4+k, 8))) end -- with mid done here and
+   sget/pal called as the globals (so a HUD recording sees the pal calls). False (the Lua runs) if k is not a number. */
+static int l_psp_pal_inc(lua_State *L)
+{
+    if (lua_type(L, 1) != LUA_TNUMBER) { lua_pushboolean(L, 0); return 1; }
+    lua_Number a = 1, b = 4 + lua_tonumber(L, 1), c = 8, y;   /* mid(1, 4+k, 8) as l_psp_mid */
+    if (b <= c) y = a <= b ? b : (a <= c ? a : c);
+    else y = a <= c ? c : (a <= b ? a : b);
+    lua_getglobal(L, "sget");
+    lua_getglobal(L, "pal");
+    int sg = lua_gettop(L) - 1, pl = sg + 1;
+    for (int i = 0; i <= 9; i++) {
+        lua_pushvalue(L, pl);
+        lua_pushinteger(L, i);
+        lua_pushvalue(L, sg);
+        lua_pushinteger(L, 16 + i);
+        lua_pushnumber(L, y);
+        lua_call(L, 2, 1);
+        lua_call(L, 2, 0);
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+/* psp_ksort(a, f): toolkit's custom_sort (insertion sort, f(a[j-1]) > f(a[j]) -> swap) with each key computed once,
+   for a pure key function: the same comparisons and swaps, so the same order. Keys that are not all numbers fall
+   back to the Lua version (psp.lua psp_ksort_lua). */
+static int l_psp_ksort(lua_State *L)
+{
+    static lua_Number *k; static int *ix; static int cap;
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int n = (int)lua_rawlen(L, 1);
+    if (n < 2) return 0;
+    if (n > cap) {
+        lua_Number *nk = realloc(k, (size_t)n * sizeof *k); int *ni = realloc(ix, (size_t)n * sizeof *ix);
+        if (nk) k = nk;
+        if (ni) ix = ni;
+        if (!nk || !ni) return luaL_error(L, "psp_ksort: out of memory");
+        cap = n;
+    }
+    luaL_checkstack(L, n + 4, "psp_ksort");
+    int base = lua_gettop(L);
+    for (int i = 0; i < n; i++) lua_rawgeti(L, 1, i + 1);   /* the elements, at base+1 .. base+n */
+    for (int i = 0; i < n; i++) {
+        lua_pushvalue(L, 2);
+        lua_pushvalue(L, base + 1 + i);
+        lua_call(L, 1, 1);
+        int isnum;
+        lua_Number v = lua_tonumberx(L, -1, &isnum);
+        if (!isnum || lua_type(L, -1) != LUA_TNUMBER) {
+            lua_settop(L, 2);
+            lua_getglobal(L, "psp_ksort_lua");
+            lua_insert(L, 1);
+            lua_call(L, 2, 0);
+            return 0;
+        }
+        lua_pop(L, 1);
+        k[i] = v; ix[i] = i;
+    }
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && k[j - 1] > k[j]; j--) {
+            lua_Number t = k[j]; k[j] = k[j - 1]; k[j - 1] = t;
+            int u = ix[j]; ix[j] = ix[j - 1]; ix[j - 1] = u;
+        }
+    for (int i = 0; i < n; i++) if (ix[i] != i) { lua_pushvalue(L, base + 1 + ix[i]); lua_rawseti(L, 1, i + 1); }
+    lua_settop(L, base);
+    return 0;
+}
+
+
 /* psp_gsa(x, y): the game's get_square_at -- gsq(flr((x-board.x)/SQ), flr((y-board.y)/SQ)) -- for the shot's hit
    test (36 calls per pellet per frame). Returns false (the Lua then runs) when a global is not a plain number. */
 enum { GA_BOARD, GA_X, GA_Y, GA_SQ, GA_XMAX, GA_YMAX, GA_SQUARES, GA_N };
@@ -1272,10 +1463,13 @@ static int l_del(lua_State *L)
    Closure upvalues: 1 = globals table, 2.. = interned key strings. */
 enum { K_T = 2, K_VX, K_VY, K_FRICT, K_X, K_Y, K_VZ, K_Z, K_WE, K_DCX, K_DCY, K_UPD, K_SYNC_UPD, K_C_SYNC, K_TWC,
        K_ENTS, K_REV_C, K_LIFE, K_KL, K_UPE, K_PSP_TWEEN, K_BLINK, K_C_BLINK, K_INVIS, K_FLX, K_FLY, K_OVL, K_CLP,
-       K_W, K_H, K_FR, K_WW, K_HH, K_DR, K_CLIP, K_SPR, K_PAL_RST, K_CHILD_INVIS, K_DRE, K_COUNT };
+       K_W, K_H, K_FR, K_WW, K_HH, K_DR, K_CLIP, K_SPR, K_PAL_RST, K_CHILD_INVIS, K_DRE,
+       K_PSP_BX, K_PSP_BY, K_PSP_BW, K_PSP_BH, K_PSP_IN, K_PSP_BUPD, K_PAR, K_MX, K_MY, K_PSP_SQUPD, K_PLAGUE, K_SHELLS,
+       K_COUNT };
 static const char *const KEYS[] = {"t", "vx", "vy", "frict", "x", "y", "vz", "z", "we", "dcx", "dcy", "upd", "sync_upd",
     "c_sync", "twc", "ents", "rev_c", "life", "kl", "upe", "psp_tween", "blink", "c_blink", "invis", "flx", "fly", "ovl",
-    "clp", "w", "h", "fr", "ww", "hh", "dr", "clip", "spr", "pal_rst", "child_invis", "dre"};
+    "clp", "w", "h", "fr", "ww", "hh", "dr", "clip", "spr", "pal_rst", "child_invis", "dre",
+    "psp_bx", "psp_by", "psp_bw", "psp_bh", "psp_in", "psp_bupd", "par", "mx", "my", "psp_squpd", "plague", "shells"};
 #define UV(k) lua_upvalueindex(k)
 static void rget(lua_State *L, int t, int k) { lua_pushvalue(L, UV(k)); lua_rawget(L, t); }
 /* Field reads/writes straight on the table's hash part (Lua 5.2 internals): ~200 entities x ~30 fields per frame
@@ -1299,6 +1493,16 @@ static lua_Number rnum(lua_State *L, int t, int k)
     rget(L, t, k); lua_Number v = lua_tonumber(L, -1); lua_pop(L, 1); return v;
 }
 static int rbool(lua_State *L, int t, int k) { return !l_isfalse(fslot(L, t, k)); }
+/* e[k] = e[k] + add / e[k] = e[k] * mul (missing = 0), one lookup when the field is already a number */
+static void rsetn(lua_State *L, int t, int k, lua_Number v);
+static lua_Number num_op(lua_State *L, int t, int k, int mul, lua_Number a)
+{
+    TValue *o = fslot(L, t, k);
+    if (ttisnumber(o)) { lua_Number v = mul ? nvalue(o) * a : nvalue(o) + a; setnvalue(o, v); return v; }
+    lua_Number v = mul ? rnum(L, t, k) * a : rnum(L, t, k) + a;
+    rsetn(L, t, k, v);
+    return v;
+}
 static void rsetn(lua_State *L, int t, int k, lua_Number v)
 {
     TValue *o = fslot(L, t, k);
@@ -1306,7 +1510,7 @@ static void rsetn(lua_State *L, int t, int k, lua_Number v)
     lua_pushvalue(L, UV(k)); lua_pushnumber(L, v); lua_rawset(L, t);
 }
 static void gget(lua_State *L, int k) { lua_pushvalue(L, UV(k)); lua_gettable(L, UV(1)); }
-static lua_Number fmodf_lua(lua_Number a, lua_Number b) { return a - floor(a / b) * b; }
+static lua_Number fmodf_lua(lua_Number a, lua_Number b) { return a - l_mathop(floor)(a / b) * b; }
 
 /* for v in all(tbl) do <global fn>(v, extra...) end, all() semantics as in l_foreach */
 static void each_child(lua_State *L, int tbl, int fnkey, int nextra, lua_Number ex, lua_Number ey)
@@ -1315,6 +1519,16 @@ static void each_child(lua_State *L, int tbl, int fnkey, int nextra, lua_Number 
     int sav = lua_gettop(L);
     lua_Integer i = 1;
     for (;;) {
+        const TValue *v;
+        if (fast_next(L, L->ci->func + tbl, &i, L->ci->func + sav, &v)) {
+            setobj2s(L, L->ci->func + sav, v);
+            if (ttisnil(v)) break;
+            gget(L, fnkey);
+            lua_pushvalue(L, sav);
+            if (nextra) { lua_pushnumber(L, ex); lua_pushnumber(L, ey); }
+            lua_call(L, 1 + nextra, 0);
+            continue;
+        }
         lua_pushinteger(L, i);
         lua_gettable(L, tbl);
         if (lua_compare(L, sav, -1, LUA_OPEQ)) {
@@ -1333,18 +1547,56 @@ static void each_child(lua_State *L, int tbl, int fnkey, int nextra, lua_Number 
     lua_settop(L, sav - 1);
 }
 
+/* a mk_but button (psp_src.lua marks it: psp_bx/by/bw/bh = its x, y, w, h; psp_in = its 'inside'; psp_bupd = its
+   upd) whose upd would do nothing this frame: not hovered before and the cursor (mx, my) outside its box, the box
+   placed by its parents' x, y as the Lua does. Then the call is skipped. Anything unusual: the Lua runs. */
+static int but_idle(lua_State *L, int e)
+{
+    const TValue *bw = fslot(L, e, K_PSP_BW), *bh = fslot(L, e, K_PSP_BH);
+    if (!ttisnumber(bw) || !ttisnumber(bh) || !l_isfalse(fslot(L, e, K_PSP_IN))) return 0;
+    if (!luaV_rawequalobj(fslot(L, e, K_UPD), fslot(L, e, K_PSP_BUPD))) return 0;
+    const TValue *bxv = fslot(L, e, K_PSP_BX), *byv = fslot(L, e, K_PSP_BY);
+    if (!ttisnumber(bxv) || !ttisnumber(byv)) return 0;
+    Table *g = hvalue(luaH_getint(hvalue(&G(L)->l_registry), LUA_RIDX_GLOBALS));
+    const TValue *mxv = luaH_getstr(g, g_key[K_MX]), *myv = luaH_getstr(g, g_key[K_MY]);
+    if (!ttisnumber(mxv) || !ttisnumber(myv)) return 0;
+    lua_Number bx = nvalue(bxv), by = nvalue(byv);
+    const TValue *par = fslot(L, e, K_PAR);
+    for (int depth = 0; !l_isfalse(par); depth++) {
+        if (!ttistable(par) || depth > 64) return 0;
+        Table *pt = hvalue(par);
+        const TValue *px = luaH_getstr(pt, g_key[K_X]), *py = luaH_getstr(pt, g_key[K_Y]);
+        if (!ttisnumber(px) || !ttisnumber(py)) return 0;
+        bx = bx + nvalue(px);
+        by = by + nvalue(py);
+        par = luaH_getstr(pt, g_key[K_PAR]);
+    }
+    lua_Number mx = nvalue(mxv), my = nvalue(myv);
+    int ins = mx >= bx && mx < bx + nvalue(bw) && my >= by && my < by + nvalue(bh);
+    return !ins;
+}
+
+/* a board square's upd (psp_src.lua marks it: psp_squpd) does nothing without plague and with fewer than 2 shells */
+static int sq_idle(lua_State *L, int e)
+{
+    const TValue *u = fslot(L, e, K_PSP_SQUPD);
+    if (ttisnil(u) || !luaV_rawequalobj(fslot(L, e, K_UPD), u) || !l_isfalse(fslot(L, e, K_PLAGUE))) return 0;
+    const TValue *sh = fslot(L, e, K_SHELLS);
+    if (!ttistable(sh) || hvalue(sh)->metatable) return 0;
+    return luaH_getn(hvalue(sh)) < 2;
+}
+
 static int l_upe(lua_State *L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
     keys_init(L);
     lua_settop(L, 1);
     const int e = 1;
-    rsetn(L, e, K_T, rnum(L, e, K_T) + 1);
+    num_op(L, e, K_T, 0, 1);
     lua_Number fr = rnum(L, e, K_FRICT);
-    lua_Number vx = rnum(L, e, K_VX) * fr, vy = rnum(L, e, K_VY) * fr;
-    rsetn(L, e, K_VX, vx); rsetn(L, e, K_VY, vy);
-    rsetn(L, e, K_X, rnum(L, e, K_X) + vx);
-    rsetn(L, e, K_Y, rnum(L, e, K_Y) + vy);
+    lua_Number vx = num_op(L, e, K_VX, 1, fr), vy = num_op(L, e, K_VY, 1, fr);
+    num_op(L, e, K_X, 0, vx);
+    num_op(L, e, K_Y, 0, vy);
     if (rbool(L, e, K_VZ)) {
         lua_Number vz = rnum(L, e, K_VZ) * fr;
         rsetn(L, e, K_VZ, vz);
@@ -1354,12 +1606,12 @@ static int l_upe(lua_State *L)
         rsetn(L, e, K_Z, z + vz);
         rsetn(L, e, K_VZ, vz + rnum(L, e, K_WE));
     } else rsetn(L, e, K_VY, vy + rnum(L, e, K_WE));
-    lua_Number dcx = rnum(L, e, K_DCX) * .9, dcy = rnum(L, e, K_DCY) * .9;
+    lua_Number dcx = rnum(L, e, K_DCX) * l_mathop(.9), dcy = rnum(L, e, K_DCY) * l_mathop(.9);
     rsetn(L, e, K_DCX, dcx); rsetn(L, e, K_DCY, dcy);
-    if (fabs(dcx) < 1) rsetn(L, e, K_DCX, 0);
-    if (fabs(dcy) < 1) rsetn(L, e, K_DCY, 0);
+    if (l_mathop(fabs)(dcx) < 1) rsetn(L, e, K_DCX, 0);
+    if (l_mathop(fabs)(dcy) < 1) rsetn(L, e, K_DCY, 0);
     rget(L, e, K_UPD);
-    if (lua_toboolean(L, -1)) { lua_pushvalue(L, e); lua_call(L, 1, 0); } else lua_pop(L, 1);
+    if (lua_toboolean(L, -1) && !but_idle(L, e) && !sq_idle(L, e)) { lua_pushvalue(L, e); lua_call(L, 1, 0); } else lua_pop(L, 1);
     if (rbool(L, e, K_SYNC_UPD) && rbool(L, e, K_C_SYNC)) {
         rget(L, e, K_SYNC_UPD); lua_pushvalue(L, e); lua_call(L, 1, 0);
     }
@@ -1367,10 +1619,12 @@ static int l_upe(lua_State *L)
     rget(L, e, K_ENTS);
     if (lua_toboolean(L, -1)) each_child(L, lua_gettop(L), K_UPE, 0, 0, 0);
     lua_settop(L, 1);
-    lua_pushcfunction(L, l_psp_counters);
-    lua_pushvalue(L, e);
-    rget(L, e, K_REV_C);
-    lua_call(L, 2, 0);
+    if (!counters_idle(L->ci->func + e)) {
+        lua_pushcfunction(L, l_psp_counters);
+        lua_pushvalue(L, e);
+        rget(L, e, K_REV_C);
+        lua_call(L, 2, 0);
+    }
     rget(L, e, K_LIFE);
     if (lua_toboolean(L, -1)) {
         lua_Number life = lua_tonumber(L, -1) - 1;
@@ -1414,8 +1668,8 @@ static int l_dre(lua_State *L)
     if (rnum(L, e, K_FR) > 0) {
         gget(L, K_SPR);
         rget(L, e, K_FR);
-        lua_pushnumber(L, floor(x));
-        lua_pushnumber(L, floor(y));
+        lua_pushnumber(L, l_mathop(floor)(x));
+        lua_pushnumber(L, l_mathop(floor)(y));
         lua_pushnumber(L, rnum(L, e, K_WW) / 16);
         lua_pushnumber(L, rnum(L, e, K_HH) / 16);
         lua_pushvalue(L, 4); lua_pushvalue(L, 5);
@@ -1482,6 +1736,7 @@ static int l_match_kdp(lua_State *L)
 
 uint64_t plat_ticks_us(void);
 static int l_psp_loading(lua_State *L) { plat_loading(lua_toboolean(L, 1) || lua_isnone(L, 1)); return 0; }
+static int l_psp_log(lua_State *L) { fprintf(stderr, "[lua] %s\n", luaL_optstring(L, 1, "")); return 0; }
 static int l_psp_trace(lua_State *L) { host_trace("lua %s", luaL_optstring(L, 1, "")); return 0; }
 static int l_psp_us(lua_State *L) { lua_pushnumber(L, (lua_Number)plat_ticks_us()); return 1; }
 
@@ -1515,9 +1770,9 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_gsa", l_psp_gsa}, {"psp_sq_hide", l_psp_sq_hide}, {"psp_blend_light", l_psp_blend_light}, {"psp_min", l_psp_min}, {"psp_max", l_psp_max}, {"psp_mid", l_psp_mid}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_gsa", l_psp_gsa}, {"psp_sq_hide", l_psp_sq_hide}, {"psp_blend_light", l_psp_blend_light}, {"psp_min", l_psp_min}, {"psp_max", l_psp_max}, {"psp_mid", l_psp_mid}, {"psp_ksort", l_psp_ksort}, {"psp_pal_inc", l_psp_pal_inc}, {"psp_soulkey", l_psp_soulkey}, {"psp_need_kv", l_psp_need_kv}, {"psp_cos", l_psp_cos}, {"psp_sin", l_psp_sin}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
-                                   {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
+                                   {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_log", l_psp_log}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};
     (void)L;
     host_register(fns);

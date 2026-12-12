@@ -8,3 +8,9 @@ save/
 settings.txt
 preview/
 game/
+# python venv in repo root
+bin/
+include/
+lib/
+lib64
+pyvenv.cfg
