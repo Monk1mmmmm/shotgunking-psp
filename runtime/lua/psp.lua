@@ -257,6 +257,25 @@ local function full_view(f)
   end
 end
 init_menu, init_credits = full_view(init_menu), full_view(init_credits)
+-- codex tabs (psp_src.lua): the PSP prompts (SEL pill + shoulder, 25 px) are wider than the PC glyph the 95 px tab
+-- was drawn around, and "ACHIEVEMENTS: 00%" plus its prompt ran past the tab onto the fireplace picture. Each tab
+-- is sized to its prompt + label (at least the original 95 px; the box sprite's middle is plain, so it is drawn as
+-- its left part plus as much of its right part as the width needs) and its hover box follows.
+function psp_codex_tab(e, x, y, bg, s, but)
+  local iw, tw = icons(ICONS[but], 0, 0, false, true), txtwidth(s)
+  local w = mid(95, iw + tw + 14, 140)
+  e.w = w
+  if bg then
+    sspr(0, 171, 50, 13, x, y)
+    sspr(145 - w, 171, w - 50, 13, x + 50, y)
+  end
+  local l = but == "leftPage"
+  local ix = l and x + 4 or x + w - 4 - iw
+  local tx0, tx1 = l and ix + iw + 3 or x + 4, l and x + w - 4 or ix - 3
+  lprint(s, flr((tx0 + tx1) / 2), y + 4, 4, 1)
+  pal()
+  draw_button(but, ix, y + 3)
+end
 local _init_codex = init_codex
 function init_codex(...)   -- laid out for 240x136 (psp_src.lua)
   psp_board_view()

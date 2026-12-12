@@ -148,6 +148,28 @@ return {
   -- codex at 2x on the 240x136 screen: 5 card columns, detail panel to their right
   { file = "code/codex.lua", layout = true,
     old = '\tlocal xmax=8\n', new = '\tlocal xmax=PSP and 5 or 8\n' },
+  -- achievements tab: its grid was 5 columns of 38 px (190), but the codex column is 120 px wide on the PSP, so the
+  -- 4th and 5th columns sat under the fireplace picture. 3 columns, and the pane surface they are drawn into to match
+  { file = "code.lua", layout = true,
+    old = 'newsrf("achievements_pane",190,ceil(#ACHIEVEMENTS/5)*38-1)',
+    new = 'newsrf("achievements_pane",PSP and 114 or 190,ceil(#ACHIEVEMENTS/(PSP and 3 or 5))*38-1)' },
+  { file = "code/codex.lua", layout = true,
+    old = '\t\t\tach.x=2+(n%5)*38\n\t\t\tach.y=1+flr(n/5)*38\n',
+    new = '\t\t\tlocal psp_ac=PSP and 3 or 5\n\t\t\tach.x=2+(n%psp_ac)*38\n\t\t\tach.y=1+flr(n/psp_ac)*38\n' },
+  -- "choose any card" picker: its page prompts (SEL+L / SEL+R, 25 px) are centred in the 32 px side margins instead
+  -- of starting 10 px in, where they ran 3 px into the cards and past the panel's right edge
+  { file = "code.lua", layout = true,
+    old = 'draw_button(bt, x-2, y-8)',
+    new = 'draw_button(bt, PSP and x-9 or x-2, y-8)' },
+  -- codex / achievements tabs: sized to the PSP prompts and their label, so nothing sticks out (psp_codex_tab, psp.lua)
+  { file = "code/codex.lua", layout = true,
+    old = '\t\tif dr_bg then\tsspr(0,171,95,13,x,y) end\n\t\t\n\t\tlprint(get_lang("ui_codex", min_digits(flr(comp*100),2)),x+16+39,y+4,4,1)\n',
+    new = '\t\tif PSP then return psp_codex_tab(e,x,y,dr_bg,get_lang("ui_codex", min_digits(flr(comp*100),2)),"leftPage") end\n'
+       .. '\t\tif dr_bg then\tsspr(0,171,95,13,x,y) end\n\t\t\n\t\tlprint(get_lang("ui_codex", min_digits(flr(comp*100),2)),x+16+39,y+4,4,1)\n' },
+  { file = "code/codex.lua", layout = true,
+    old = '\t\tif dr_bg then\tsspr(0,171,95,13,x,y) end\n\t\t\n\t\tif PSN then\n',
+    new = '\t\tif PSP then return psp_codex_tab(e,x,y,dr_bg,get_lang(PSN and "ui_trophies" or "ui_achievements", min_digits(flr(comp_ach*100),2)),"rightPage") end\n'
+       .. '\t\tif dr_bg then\tsspr(0,171,95,13,x,y) end\n\t\t\n\t\tif PSN then\n' },
   -- ... the achievements tab then overlaps the fireplace picture: draw it as the picture's child, on top
   { file = "code/codex.lua", layout = true,
     old = 'add_child(bg,achb)',
