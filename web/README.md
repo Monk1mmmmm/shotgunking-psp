@@ -31,8 +31,9 @@ which it only runs offline).
 
 - **ICON0** (144x80): the Steam store banner,
   `shared.fastly.steamstatic.com/store_item_assets/steam/apps/1972440/header.jpg`, cropped.
-- **PIC1** (480x272): the Nintendo eShop title art,
-  `img-eshop.cdn.nintendo.net/i/11a2b9a0c6c126296b1fdb489035b2bba42ce845ed1c7e910d12ee016053ce01.jpg`, cropped.
+- **PIC1** (480x272): the Nintendo eShop title art, cropped, from `assets.nintendo.com/image/upload/.../store/software/
+  switch/70010000056962/11a2b9a0...ce01` (Monk: the img-eshop.cdn.nintendo.net copy didn't load for him; it stays
+  as the second try).
 - Both are fetched by the page at run time (never stored in the repo or the site) and written as 8-bit RGB PNGs.
   If a fetch fails (offline, CORS, the store moved the file), that picture is cut from the game's own
   `gfx/title.png` as `package_psp.py` does. The user can also pick their own pictures.

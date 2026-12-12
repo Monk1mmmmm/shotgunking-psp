@@ -11,8 +11,12 @@ const go = $("go"), status = $("status"), bar = $("bar"), log = $("log");
 const XMB_ART = {
   // Steam store banner (460x215), for the icon
   icon: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1972440/header.jpg",
-  // Nintendo eShop hero image (1240x698), for the background
-  background: "https://img-eshop.cdn.nintendo.net/i/11a2b9a0c6c126296b1fdb489035b2bba42ce845ed1c7e910d12ee016053ce01.jpg",
+  // Nintendo eShop hero image (1240x698), for the background: nintendo.com's image CDN first (the one that loads
+  // for users; f_auto picks a format the browser decodes), then the eShop CDN
+  background: [
+    "https://assets.nintendo.com/image/upload/ar_16:9,c_lpad,w_1240/b_white/f_auto/q_auto/store/software/switch/70010000056962/11a2b9a0c6c126296b1fdb489035b2bba42ce845ed1c7e910d12ee016053ce01",
+    "https://img-eshop.cdn.nintendo.net/i/11a2b9a0c6c126296b1fdb489035b2bba42ce845ed1c7e910d12ee016053ce01.jpg",
+  ],
 };
 const ICON_ANCHOR = 0.2;   // the banner is wider than 144:80: keep the logo (left) and the king's face
 
@@ -79,6 +83,13 @@ async function fitPng(blob, w, h, anchorX, canvas) {
 }
 
 async function fetchBlob(u) {
+  if (Array.isArray(u)) {   // first one that loads
+    for (const x of u) {
+      const b = await fetchBlob(x);
+      if (b) return b;
+    }
+    return null;
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 15000);
   try {
