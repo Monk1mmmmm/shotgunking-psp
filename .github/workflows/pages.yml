@@ -1,0 +1,67 @@
+# Builds the browser converter (web/, docs: web/README.md) with the PSP game (EBOOT.PBP) and deploys it to GitHub
+# Pages. The site holds no game data: the page converts the user's own game files inside their browser.
+# Needs Settings -> Pages -> Source: "GitHub Actions".
+name: pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  EMSCRIPTEN_VERSION: "7.0.5"   # keep in step with web/build_site.py
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          curl -sSL -o "$RUNNER_TEMP/pspdev.tar.gz" \
+            https://github.com/pspdev/pspdev/releases/latest/download/pspdev-ubuntu-latest-x86_64.tar.gz
+          tar xzf "$RUNNER_TEMP/pspdev.tar.gz" -C "$RUNNER_TEMP"
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+      - name: PSP build (EBOOT.PBP, no game data)
+        run: |
+          export PSPDEV="$RUNNER_TEMP/pspdev" PATH="$RUNNER_TEMP/pspdev/bin:$PATH"
+          psp-cmake -B build/psp runtime
+          cmake --build build/psp -j4
+      - name: Build site
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          python3 web/build_site.py site --eboot build/psp/EBOOT.PBP --eboot-tag "${GITHUB_SHA::7}"
+      - name: Test (synthetic audio)
+        run: |
+          ffmpeg -v error -f lavfi -i "sine=f=440:d=30" -ac 2 -ar 44100 -c:a libvorbis "$RUNNER_TEMP/tone.ogg"
+          node web/test_audio.mjs site "$RUNNER_TEMP/tone.ogg"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
