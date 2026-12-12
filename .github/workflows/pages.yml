@@ -6,6 +6,7 @@ name: pages
 on:
   push:
     branches: [main]
+  pull_request:   # build and test only; deploy runs on main
   workflow_dispatch:
 
 concurrency:
@@ -49,12 +50,13 @@ jobs:
           ffmpeg -v error -f lavfi -i "sine=f=440:d=30" -ac 2 -ar 44100 -c:a libvorbis "$RUNNER_TEMP/tone.ogg"
           node web/test_audio.mjs site "$RUNNER_TEMP/tone.ogg"
       - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
         with:
           path: site
 
   deploy:
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       pages: write
