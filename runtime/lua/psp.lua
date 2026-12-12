@@ -216,6 +216,40 @@ function psp_snap(buts, sel, dx, dy)
   return best
 end
 
+-- board move cursor (move_ctrl patches, psp_src.lua). psp_far_moves: a move square beyond the 8 around the hero.
+function psp_far_moves(moves, hsq)
+  if not hsq then return false end
+  for sq in all(moves) do
+    if abs(sq.px - hsq.px) > 1 or abs(sq.py - hsq.py) > 1 then return true end
+  end
+  return false
+end
+
+-- The game's own walk (nearest square on the pressed side) left some squares out of reach. Here up/down go to
+-- the nearest row of moves above/below (closest square across in it), left/right to the next square in the same
+-- row, and only when the row has none that way to the nearest square on that side. Rows are visited in order and
+-- each row is walked end to end, so every square can be reached.
+function psp_move_nav(moves, cur, dx, dy)
+  local best, bs, bp
+  if dx ~= 0 then
+    for sq in all(moves) do
+      local d = (sq.x - cur.x) * dx
+      if sq.y == cur.y and d > 0 and (not best or d < bs) then best, bs = sq, d end
+    end
+    if best then return best end
+    for sq in all(moves) do
+      local d, p = (sq.x - cur.x) * dx, abs(sq.y - cur.y)
+      if d > 0 and (not best or d + p < bs or (d + p == bs and p < bp)) then best, bs, bp = sq, d + p, p end
+    end
+  elseif dy ~= 0 then
+    for sq in all(moves) do
+      local d, p = (sq.y - cur.y) * dy, abs(sq.x - cur.x)
+      if d > 0 and (not best or d < bs or (d == bs and p < bp)) then best, bs, bp = sq, d, p end
+    end
+  end
+  return best
+end
+
 -- per-frame inputs for the mk_but patch (psp_src.lua): cursor still and no click -> idle buttons skip frames
 psp_fc, psp_force_aim, psp_still = 0, false, false
 local lmx, lmy, lcm
