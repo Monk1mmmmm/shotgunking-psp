@@ -161,6 +161,12 @@ return {
   { file = "code.lua", layout = true,
     old = 'draw_button(bt, x-2, y-8)',
     new = 'draw_button(bt, PSP and x-9 or x-2, y-8)' },
+  -- locked codex cards (the card-back outline from gfx.png) used whatever sheet was current: on the PSP the
+  -- achievements tab is drawn just before them (as the picture's child) and leaves codex.png set, so the locked
+  -- cards showed a slice of the fireplace bricks. Select gfx.png for them
+  { file = "code/codex.lua", layout = true,
+    old = '\t\t\t\telse\n\t\t\t\t\tsspr(24,72,24,32,x,y)\n',
+    new = '\t\t\t\telse\n\t\t\t\t\tif PSP then spritesheet("gfx") end\n\t\t\t\t\tsspr(24,72,24,32,x,y)\n' },
   -- codex / achievements tabs: sized to the PSP prompts and their label, so nothing sticks out (psp_codex_tab, psp.lua)
   { file = "code/codex.lua", layout = true,
     old = '\t\tif dr_bg then\tsspr(0,171,95,13,x,y) end\n\t\t\n\t\tlprint(get_lang("ui_codex", min_digits(flr(comp*100),2)),x+16+39,y+4,4,1)\n',
