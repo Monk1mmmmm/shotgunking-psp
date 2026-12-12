@@ -290,6 +290,23 @@ function init_vig(...)
 end
 if init_charnier then init_charnier = full_view(init_charnier) end
 
+-- card pick reroll (psp_src.lua): a top-level D-pad stop over the reroll button. The level-up cursor puts the
+-- virtual mouse 8 px into the stop, i.e. inside the 15 px button, so X clicks it (recycle). The stop follows the
+-- panel while it slides in and goes when the button does (no rerolls left) or the pick ends (remove_buts).
+function psp_reroll_nav(ch, e, b)
+  local n = mke(0, 0, 0)
+  n.lvlup_inspect, n.button = true, true
+  n.w, n.h = 15, 15
+  local function place()
+    n.x, n.y = ch.x + e.x, ch.y + e.y
+  end
+  place()
+  n.upd = function()
+    if e.dead or b.dead or ch.dead then kl(n) return end
+    place()
+  end
+end
+
 -- ---------------------------------------------------------------- board position
 -- init_game/new_level compute board_y=(MCH-h)/2+4 = 8; psp_src.lua drops the +4 so the board's bottom band shows
 
