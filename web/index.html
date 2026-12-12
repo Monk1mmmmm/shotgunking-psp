@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shotgun King PSP converter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Shotgun King PSP converter</h1>
+  <p class="lead">Turns your own copy of <em>Shotgun King: The Final Checkmate</em> (Steam, Windows build) into the
+  PSP game folder for the fan PSP port. Everything runs <strong>in this browser tab</strong>: your game files are
+  not uploaded anywhere, and this site contains no game data.</p>
+
+  <section class="card">
+    <h2>1. Pick your game folder</h2>
+    <p class="hint">In Steam: right-click Shotgun King, then Manage, then Browse local files. That folder (usually
+    <code>C:\Program Files (x86)\Steam\steamapps\common\Shotgun King The Final Checkmate</code>) holds
+    <code>data.sgr</code>, <code>shotgun_king.exe</code> and <code>lang</code>. The browser may ask you to confirm
+    that the page can read it; it only reads the files it needs.</p>
+    <label class="file"><span>Game folder</span>
+      <input type="file" id="folder" webkitdirectory directory></label>
+    <details>
+      <summary>Or pick the files one by one</summary>
+      <p class="hint">Select <code>data.sgr</code>, <code>shotgun_king.exe</code> and every <code>.txt</code> file
+      inside <code>lang</code> (Ctrl+A in that folder), all in one go or in several goes.</p>
+      <label class="file"><input type="file" id="files" multiple></label>
+    </details>
+    <ul id="found" class="found"></ul>
+  </section>
+
+  <section class="card">
+    <h2>2. XMB look and sound</h2>
+    <p class="hint">The game's tile in the PSP menu gets an icon, a background and the title theme, which the XMB
+    plays while the game is highlighted. The icon is the Steam store banner and the background the Nintendo eShop
+    title art, both fetched by this page from the stores; if they can't be fetched, both are cut from your
+    game's own title screen. The music is 20 s of the game's title theme, made from your files.</p>
+    <div class="art">
+      <figure><canvas id="icon0" width="144" height="80"></canvas><figcaption>Icon (144×80)</figcaption></figure>
+      <figure><canvas id="pic1" width="480" height="272"></canvas><figcaption>Background (480×272)</figcaption></figure>
+    </div>
+    <p id="artnote" class="hint"></p>
+    <label><input type="checkbox" id="snd0" checked> XMB music (the title theme)</label>
+    <details>
+      <summary>Use your own pictures</summary>
+      <label class="file"><span>Icon picture (cropped to 144×80)</span>
+        <input type="file" id="myicon" accept="image/*"></label>
+      <label class="file"><span>Background picture (cropped to 480×272)</span>
+        <input type="file" id="mypic" accept="image/*"></label>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>3. Options</h2>
+    <label><input type="checkbox" id="cjk"> Chinese, Japanese and Korean fonts (+13.7 MB, and more memory
+    while one of those languages is on)</label>
+    <p class="hint">The game itself (<code>EBOOT.PBP</code>) comes with this page<span id="ebootver"></span>.</p>
+    <label class="file"><span>Optional: another <code>EBOOT.PBP</code> to use instead (your own build)</span>
+      <input type="file" id="eboot" accept=".PBP,.pbp"></label>
+  </section>
+
+  <section class="card">
+    <h2>4. Convert</h2>
+    <button id="go" disabled>Convert</button>
+    <p class="hint">Needs a desktop browser (Chrome, Edge or Firefox) and takes about a minute.
+    Keep this tab open until it finishes.</p>
+    <div id="status" class="status"></div>
+    <progress id="bar" max="1" value="0" hidden></progress>
+    <div id="result" hidden>
+      <a id="dlzip" class="button" download="SHOTGUNKING.zip">Download SHOTGUNKING.zip</a>
+    </div>
+    <details><summary>Log</summary><pre id="log"></pre></details>
+  </section>
+
+  <section class="card">
+    <h2>5. Copy to the PSP</h2>
+    <p>Unzip <code>SHOTGUNKING.zip</code> to the root of the memory stick. It holds
+    <code>PSP/GAME/SHOTGUNKING/</code>: the game (<code>EBOOT.PBP</code>), the converted data and the language
+    files. Then start <strong>Shotgun King</strong> from the XMB. A PSP with custom firmware (such as ARK) is
+    needed. Saves go to <code>PSP/SAVEDATA/SHOTGUNKING</code>.</p>
+  </section>
+  <footer>Unofficial fan project, not affiliated with the game's developer or publishers.
+  The XMB music is encoded with <a href="https://github.com/dcherednik/atracdenc">atracdenc</a> (LGPL 2.1),
+  the game music with <a href="https://xiph.org/vorbis/">libvorbis</a>;
+  licences: <a href="licenses/atracdenc.txt">atracdenc</a>, <a href="licenses/libgha.txt">libgha</a>,
+  <a href="licenses/vorbis.txt">libvorbis</a>,
+  <a href="licenses/ogg.txt">libogg</a>.</footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

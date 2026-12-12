@@ -152,20 +152,70 @@ def xmb_art(ext, tmp):
     return icon0, pic1
 
 
+# XMB music (SND0.AT3). The XMB plays it from a small buffer: a 25 s / ~414 KB clip stayed silent on hardware,
+# 16 s / ~265 KB played (notes of github.com/robvagin/psp-game-preview-crop, MIT, as used by ftl-psp). ATRAC3 LP2
+# is 132 kbit/s, so 20 s is ~330 KB. It also needs the RIFF fact encoder delay and a smpl loop chunk (finish_snd0).
+# Same clip as the browser converter (web/convert.js SND0).
+SND0_SECONDS, SND0_FADE, SND0_MAX = 20, 3, 400 * 1024
+
+
+def finish_snd0(data):
+    """atracdenc's RIFF -> what the XMB plays: fact = (samples, encoder delay >= 2048) and a WAV 'smpl' chunk with
+    one loop over the whole clip (the XMB stays silent without it). As ftl-psp tools/pbp_art.py finish_snd0."""
+    b = bytearray(data)
+    if b[:4] != b"RIFF" or b[8:12] != b"WAVE":
+        raise ValueError("encoder output is not RIFF/WAVE")
+    c, o = {}, 12
+    while o + 8 <= len(b):
+        n = struct.unpack_from("<I", b, o + 4)[0]
+        c[bytes(b[o:o + 4])] = (o + 8, n)
+        o += 8 + n + (n & 1)
+    if not {b"fmt ", b"fact", b"data"} <= c.keys():
+        raise ValueError("ATRAC3 RIFF lacks fmt/fact/data")
+    fo, fl = c[b"fact"]
+    fmt = c[b"fmt "][0]
+    tag, ch, rate = struct.unpack_from("<HHI", b, fmt)
+    align = struct.unpack_from("<H", b, fmt + 12)[0]
+    if (tag, ch, rate, align) != (0x270, 2, 44100, 384) or fl < 8:
+        raise ValueError("expected ATRAC3 LP2 stereo 44.1 kHz, got tag %#x ch %d %d Hz align %d" % (tag, ch, rate, align))
+    if b"smpl" in c:
+        return bytes(b)
+    delay = max(2048, struct.unpack_from("<I", b, fo + 4)[0])
+    total = c[b"data"][1] // align * 1024 - delay - 69   # 1024 samples per LP2 frame
+    struct.pack_into("<II", b, fo, total, delay)
+    # smpl: manufacturer, product, sample period (ns), MIDI note, pitch fraction, SMPTE format, SMPTE offset,
+    # loop count, sampler data; loop: id, type (forward), start, end, fraction, play count (0 = forever)
+    body = struct.pack("<15I", 0, 0, 22676, 60, 0, 0, 0, 1, 24, 0, 0, delay, total + delay - 1, 0, 0)
+    at = fo + fl + (fl & 1)
+    b[at:at] = b"smpl" + struct.pack("<I", len(body)) + body
+    struct.pack_into("<I", b, 4, len(b) - 8)
+    return bytes(b)
+
+
 def xmb_snd0(ext, tmp):
-    """SND0.AT3: 30 s of the title music as ATRAC3, if the free encoder atracdenc is on PATH
-    (github.com/dcherednik/atracdenc); ffmpeg has no ATRAC3 encoder."""
+    """SND0.AT3: 20 s of the title music as ATRAC3 LP2, if the free encoder atracdenc is on PATH
+    (github.com/dcherednik/atracdenc); ffmpeg has no ATRAC3 encoder. The browser converter has it built in."""
     enc = shutil.which("atracdenc")
     if not enc:
         print("xmb: atracdenc not found on PATH: no XMB music (SND0.AT3)")
         return None
     wav, at3 = os.path.join(tmp, "snd0.wav"), os.path.join(tmp, "SND0.AT3")
-    ffmpeg(["-i", os.path.join(ext, "data", "assets", "music", "title_A.ogg"), "-t", "30", "-af", "afade=t=out:st=27:d=3",
+    ffmpeg(["-i", os.path.join(ext, "data", "assets", "music", "title_A.ogg"), "-t", str(SND0_SECONDS),
+            "-af", "afade=t=in:d=0.3,afade=t=out:st=%d:d=%d" % (SND0_SECONDS - SND0_FADE, SND0_FADE),
             "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", wav])
-    r = subprocess.run([enc, "-e", "atrac3", "-i", wav, "-o", at3])
+    r = subprocess.run([enc, "-e", "atrac3", "--container", "riff", "-i", wav, "-o", at3], stdout=subprocess.DEVNULL)
     if r.returncode or not os.path.exists(at3):
         print("xmb: atracdenc failed: no XMB music")
         return None
+    try:
+        data = finish_snd0(open(at3, "rb").read())
+    except ValueError as e:
+        print("xmb: %s: no XMB music" % e)
+        return None
+    if len(data) > SND0_MAX:
+        print("xmb: SND0.AT3 is %d bytes, over the XMB's limit: no XMB music" % len(data))
+        return None
+    open(at3, "wb").write(data)
     return at3
 
 
