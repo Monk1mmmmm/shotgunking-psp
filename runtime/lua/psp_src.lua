@@ -122,6 +122,12 @@ return {
   -- the "info" prompt over the first card slot: on the PSP the cards start at the top (it covered slot 1)
   { file = "code.lua", layout = true,
     old = '\t\t\tdraw_button("info",x-2,y-2)\n', new = '\t\t\tif not PSP then draw_button("info",x-2,y-2) end\n' },
+  -- card pick reroll button (search stat): it is a child of its choice panel, and the level-up D-pad (gamepad.lua,
+  -- e.lvlup_inspect) only steps between top-level card entities, so it could never be selected: only Triangle
+  -- rerolled. psp.lua psp_reroll_nav adds a D-pad stop on it; X there rerolls (the cursor clicks the button)
+  { file = "code.lua", layout = true,
+    old = '\t\t\t\tadd_child(e,b)\n\t\t\t\tadd_child(ch,e)\n',
+    new = '\t\t\t\tadd_child(e,b)\n\t\t\t\tadd_child(ch,e)\n\t\t\t\tif PSP then psp_reroll_nav(ch,e,b) end\n' },
   -- in-game buttons (card picks, level-up, shop...): D-pad snapping as in ftl-psp (psp.lua psp_snap): neighbours
   -- beside the current button first, then the nearest in a cone. Sets dx,dy to 0 so the original pick is skipped.
   { file = "code/gamepad.lua", layout = true,
