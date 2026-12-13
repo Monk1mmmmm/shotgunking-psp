@@ -126,7 +126,7 @@ int main(int argc, char **argv)
 #else
     audio_init(48000);
 #endif
-    if (host_init(argc, argv)) { plat_fatal("boot failed (see stderr)"); return 1; }
+    if (host_init(argc, argv)) { plat_fatal("boot failed"); return 1; }
     fprintf(stderr, "[perf] host_init done at %u ms\n", (unsigned)plat_ticks());
 #ifdef __PSP__
     fprintf(stderr, "[perf] kernel free %d KB (max block %d KB)\n", (int)(sceKernelTotalFreeMemSize() >> 10), (int)(sceKernelMaxFreeMemSize() >> 10));
@@ -164,7 +164,7 @@ int main(int argc, char **argv)
         plat_poll();
         input_frame_update();
         int ukb0 = g_perf ? lua_gc(G_L, LUA_GCCOUNT, 0) : 0;
-        if (host_call_global("_update")) { plat_fatal("Lua error in _update (see stderr)"); return 1; }
+        if (host_call_global("_update")) { plat_fatal("Lua error in _update"); return 1; }
         uint32_t t1 = plat_ticks();
         if (g_perf && t1 - t0 > (uint32_t)g_slowms) fprintf(stderr, "[perf] slow update f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t1 - t0), ukb0, lua_gc(G_L, LUA_GCCOUNT, 0));
         if (t1 - t0 > umax) umax = t1 - t0;
@@ -184,7 +184,7 @@ int main(int argc, char **argv)
         int kb0 = g_perf ? lua_gc(G_L, LUA_GCCOUNT, 0) : 0;
         { extern unsigned g_draw_seq; g_draw_seq++; }
         g_prof_phase = 2;
-        if (host_call_global("_draw")) { plat_fatal("Lua error in _draw (see stderr)"); return 1; }
+        if (host_call_global("_draw")) { plat_fatal("Lua error in _draw"); return 1; }
         uint32_t t2 = plat_ticks();
         if (g_perf && t2 - t1 > (uint32_t)g_slowms) fprintf(stderr, "[perf] slow draw f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t2 - t1), kb0, lua_gc(G_L, LUA_GCCOUNT, 0));
         if (g_trace_left > 0) host_trace("f%d present", f);

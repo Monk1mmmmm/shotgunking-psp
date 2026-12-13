@@ -838,6 +838,7 @@ void plat_fatal(const char *msg)
     plat_init();
     if (g_gu) { sceGuDisplay(GU_FALSE); sceGuTerm(); g_gu = 0; }
     fprintf(stderr, "error: %s\n", msg);
+    fflush(stderr);   /* --log file: plat_shutdown exits without flushing */
     /* the user has no stderr on hardware: keep the error next to the EBOOT and show it */
     FILE *lf = fopen("error.txt", "w");
     if (lf) { fprintf(lf, "%s\n%s\n", msg, host_last_error); fclose(lf); }
