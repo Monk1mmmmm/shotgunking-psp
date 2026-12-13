@@ -446,4 +446,23 @@ return {
   { file = "code.lua", layout = true,
     old = '\tmMenu.x=cards[1].x+11\n\tmMenu.y=cards[1].y+26\n',
     new = '\tmMenu.x=cards[1].x+(PSP and 5 or 11)\n\tmMenu.y=cards[1].y+(PSP and 8 or 26)\n' },
+  -- level start (~2.5 s in the emulator): each add_card rebuilds the stack, and build_stack runs setup_piece on
+  -- every piece, each walking every field of every card (cards are entities: ~40 fields) through parse_effect.
+  -- The cards do not change during that loop: psp_setup_cache (psp.lua) parses them once, keeping only the fields
+  -- that name a piece (is_valid_target is false for the rest), in the same pairs order with the same values.
+  { file = "code.lua",
+    old = '\tlocal a=clone(bads or {})\n\tadd(a,hero)\n\tfor b in all(a) do\n\t\tsetup_piece(b)\n\t\tif FRAGILE then b.hp=1 end\n\tend\n',
+    new = '\tlocal a=clone(bads or {})\n\tadd(a,hero)\n\tpsp_spc=psp_setup_cache()\n\tfor b in all(a) do\n\t\tsetup_piece(b)\n\t\tif FRAGILE then b.hp=1 end\n\tend\n\tpsp_spc=nil\n' },
+  { file = "code.lua",
+    old = '\t-- ALL BONUS\n\tfor ca in all(get_all_cards()) do\n',
+    new = '\t-- ALL BONUS\n\tif psp_spc then local c=psp_spc for i=1,#c,3 do if is_valid_target(e,c[i+1]) then adb(e,c[i],c[i+2]) end end end\n'
+       .. '\tfor ca in all(psp_spc and PSP_NONE or get_all_cards()) do\n' },
+  -- score_grid's loop over the grid's pieces (get_range per enemy, danger paint, cover, seek...): natively, in the
+  -- same order with the same arithmetic (api_port.c psp_sg_pieces); the Lua loop runs when it declines (ward)
+  { file = "code/grid.lua",
+    old = '\tlocal hsq=get_hero_sq()\n\tlocal hsd=pside(hsq)\n\n\tfor p,sq in pairs(grid.pos) do\n',
+    new = '\tlocal hsq=get_hero_sq()\n\tlocal hsd=pside(hsq)\n\n\tif not psp_sg_pieces(grid,from,hsq,hsd) then\n\tfor p,sq in pairs(grid.pos) do\n' },
+  { file = "code/grid.lua",
+    old = '\t\t::continue::\n\n\tend\n',
+    new = '\t\t::continue::\n\n\tend\n\tend\n' },
 }

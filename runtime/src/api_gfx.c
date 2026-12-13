@@ -8,7 +8,14 @@
 
 /* arg conversion (graphics.md 0): missing -> 0; F = floor; T = trunc */
 static double N(lua_State *L, int i) { return lua_tonumber(L, i); }
-static int F(lua_State *L, int i) { return (int)floor(N(L, i)); }
+/* floor to int without the double round trip (on the PSP a float -> double -> floor -> int is three soft-float
+   library calls per coordinate); the same result for every value in int range */
+static int F(lua_State *L, int i)
+{
+    lua_Number n = lua_tonumber(L, i);
+    int r = (int)n;
+    return (lua_Number)r > n ? r - 1 : r;
+}
 static int T(lua_State *L, int i) { return (int)N(L, i); }
 static void opt_color(lua_State *L, int i) { if (lua_gettop(L) >= i) gfx_set_color(F(L, i) & 0xffff); }
 
@@ -50,7 +57,7 @@ static int l_pal(lua_State *L)
         int disp = lua_toboolean(L, 2);
         lua_pushnil(L);
         while (lua_next(L, 1)) {
-            int a = (int)floor(lua_tonumber(L, -2)) & 0xff, b = (int)floor(lua_tonumber(L, -1)) & 0xff;
+            int a = F(L, -2) & 0xff, b = F(L, -1) & 0xff;
             if (disp) DISP_PAL[a] = (uint8_t)b; else ST->drawpal[a] = (uint8_t)b;
             lua_pop(L, 1);
         }
@@ -156,6 +163,18 @@ static int l_sfillp(lua_State *L)
     return 0;
 }
 
+/* the game's sfillp_rst(): for i=0,5 do sfillp(i,0,i) end (after each piece's draw, ~40 a frame) */
+static int l_psp_sfillp_rst(lua_State *L)
+{
+    for (int i = 0; i <= 5; i++) {
+        uint32_t *e = &ST->sfillp[i], v = (uint32_t)i;
+        ST->sfillp_npat += 0 - (*e >> 16 != 0);
+        *e = v;
+        ST->pal_ver++;
+    }
+    return 0;
+}
+
 static int l_cls(lua_State *L) { gfx_cls(F(L, 1)); return 0; }
 static int l_pset(lua_State *L) { opt_color(L, 3); gfx_pset(F(L, 1), F(L, 2)); return 0; }
 static int l_pget(lua_State *L) { lua_pushinteger(L, gfx_pget(F(L, 1), F(L, 2))); return 1; }
@@ -213,7 +232,7 @@ void api_gfx_register(lua_State *L)
     static const luaL_Reg fns[] = {
         {"psp_half", l_psp_half}, {"psp_view", l_psp_view}, {"psp_pan", l_psp_pan}, {"camera", l_camera}, {"tcamera", l_tcamera}, {"clip", l_clip}, {"color", l_color},
         {"pal", l_pal}, {"palt", l_palt}, {"palette", l_palette}, {"rgb", l_rgb}, {"hsv", l_hsv},
-        {"blend", l_blend}, {"fillp", l_fillp}, {"sfillp", l_sfillp}, {"cls", l_cls},
+        {"blend", l_blend}, {"fillp", l_fillp}, {"sfillp", l_sfillp}, {"psp_sfillp_rst", l_psp_sfillp_rst}, {"cls", l_cls},
         {"pset", l_pset}, {"pget", l_pget}, {"line", l_line}, {"rect", l_rect}, {"rectfill", l_rectfill},
         {"circ", l_circ}, {"circfill", l_circfill}, {"rrect", l_rrect}, {"rrectfill", l_rrectfill},
         {"tri", l_tri}, {"trifill", l_trifill}, {"oval", l_oval}, {"ovalfill", l_ovalfill},

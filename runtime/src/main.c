@@ -53,7 +53,7 @@ static void log_game_state(void)
     lua_pop(G_L, 1);
 }
 static int g_hwprof;
-static int g_perf, g_slowms = 40, prof_from = -1, g_skip, g_nskip, gc_pause, gc_stepmul;
+static int g_memlog, g_perf, g_slowms = 40, prof_from = -1, g_skip, g_nskip, gc_pause, gc_stepmul;
 
 int main(int argc, char **argv)
 {
@@ -99,6 +99,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--pad")) plat_headless_pad(1);
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) plat_headless_press(argv[++i]);
         else if (!strcmp(argv[i], "--perf")) g_perf = 1;
+        else if (!strcmp(argv[i], "--memlog") && i + 1 < argc) g_memlog = atoi(argv[++i]);   /* live Lua KB after a full GC every N frames (leak check) */
         else if (!strcmp(argv[i], "--hwprof")) g_hwprof = 1;   /* PSP: sampling profiler, tallies in the --perf reports */
         else if (!strcmp(argv[i], "--slowms") && i + 1 < argc) g_slowms = atoi(argv[++i]);   /* slow update/draw lines from N ms */
         else if (!strcmp(argv[i], "--spike") && i + 1 < argc) { extern int g_spike_thr; g_spike_thr = atoi(argv[++i]); }
@@ -225,6 +226,11 @@ int main(int argc, char **argv)
 #endif
             pu = pd = pp = pmax = umax = 0; ndraw = 0; last_rep = f + 1;
             if (g_logging) { uint32_t a = plat_ticks(); fflush(stderr); flush_ms = plat_ticks() - a; }
+        }
+        if (g_memlog && f % g_memlog == g_memlog - 1) {
+            uint32_t g0 = plat_ticks();
+            lua_gc(G_L, LUA_GCCOLLECT, 0);
+            fprintf(stderr, "[mem] f%d live %d KB (full gc %u ms)\n", f + 1, lua_gc(G_L, LUA_GCCOUNT, 0), (unsigned)(plat_ticks() - g0));
         }
         time_turnover();
         if (lim) due = time_next_ms();   /* limiter slept to the frame boundary: same clock for 'due' */
