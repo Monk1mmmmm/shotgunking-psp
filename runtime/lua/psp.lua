@@ -393,13 +393,54 @@ local function wrap_words(s, w)
   if cur then add(lines, cur) end
   return lines
 end
+local footer_wrapped = false
 function footer_lprint(s, x, y, c, align, ...)
   if align ~= 1 or type(s) ~= "string" or txtwidth(s) <= 54 then return _psp_lprint(s, x, y, c, align, ...) end
+  footer_wrapped = true
   local cx, lines = 212, wrap_words(s, 54)
   if #lines > 3 then cx, lines = 201, wrap_words(s, 76) end
   local y0 = 135 - #lines * 7
   for i = 1, #lines do _psp_lprint(lines[i], cx, y0 + (i - 1) * 7, c, 1, ...) end
   return cx
+end
+
+-- ---------------------------------------------------------------- blade cue
+-- The blade (cards with the blade stat: Ritual Dagger, Nightbane, Bushido...) kills an enemy on one of the 8
+-- squares around the king when its life is at or under the blade value: move the board cursor onto that piece with
+-- the D-pad and press X. It costs no shell. The game shows its sword icon only once the cursor is on the piece, so
+-- nothing said a blade kill was there. On the PSP each blade target shows that icon, blinking, while the cursor is
+-- elsewhere, and the right column under TURN prompts "D-PAD BLADE" (a target in reach) or "X BLADE" (cursor on it).
+local BLADE_ICON = 15 * 16   -- mk_sq_but icon of the game's blade buttons (play(), BLADE)
+local function blade_turn()
+  return not MOUSE and playing and ctrl_mode == "move" and not btn("force_aim")
+end
+local _mk_sq_but = mk_sq_but
+function mk_sq_but(sq, f, icon, ...)
+  local e = _mk_sq_but(sq, f, icon, ...)
+  if e and icon == BLADE_ICON then
+    e.psp_blade = true
+    local dr = e.dr
+    e.dr = function(e, x, y, ...)
+      dr(e, x, y, ...)
+      if not e.ov and t % 40 < 26 and blade_turn() then spr(32 + BLADE_ICON, x, y) end
+    end
+  end
+  return e
+end
+local function blade_prompt()
+  if not (blade_turn() and hero and hero.sq) then return end
+  local any = false
+  for di = 0, 7 do
+    local sq = dsq(hero.sq, di, 1)
+    if sq and sq.pad_but and sq.pad_but.psp_blade then any = true break end
+  end
+  if not any then return end
+  local on = rov_slash ~= nil
+  local s = lang.blade or "Blade"
+  local iw = on and 9 or icons({ "p", "D-PAD" }, 0, 0, false, true)
+  local x = 212 - flr((iw + 2 + txtwidth(s)) / 2)
+  if on then draw_button("validate", x, 126) else label("D-PAD", x, 128) end
+  _psp_lprint(s, x + iw + 2, 128, on and 5 or 3)   -- FLOOR label colours: 3, red 5 once X will slash
 end
 
 -- get_disp_stats() during the stats passes: this pass's share of the list, from y 77 with 12-px rows
@@ -468,8 +509,10 @@ function psp_inter_passes(f)
     -- footer (turn / messages): right column from y 116; long messages are wrapped to the column
     local lp = lprint
     lprint = footer_lprint
+    footer_wrapped = false
     hud_pass(f, OFF, OFF, OFF, -14, 424, 160, 114, 80, 22, true)
     lprint = lp
+    if not footer_wrapped then blade_prompt() end   -- under the one-line footer (TURN), y 126..135
     psp_stats = nil
   end
 end
