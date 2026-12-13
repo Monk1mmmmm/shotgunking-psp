@@ -215,6 +215,10 @@ int main(int argc, char **argv)
                           "(music decode %.1f ms/s, %u music opens %.1f ms), up to %u music streams, %u channels\n",
                           g_alock_waits, g_alock_us / 1000.0, g_amix_us / 1000.0 / secs, g_adec_us / 1000.0 / secs,
                           g_aopens, g_aopen_us / 1000.0, g_amix_streams, g_amax_ch);
+                  { extern unsigned g_aat3_us, g_aat3_under;
+                    fprintf(stderr, "[perf]   audio: ATRAC3 decode-ahead %.1f ms/s (audio thread, outside the lock, ME waits included), "
+                            "%u underruns\n", g_aat3_us / 1000.0 / secs, g_aat3_under);
+                    g_aat3_us = g_aat3_under = 0; }
                   g_alock_waits = g_alock_us = g_amix_us = g_amix_streams = g_adec_us = g_aopen_us = g_aopens = g_amax_ch = 0;
                   rep_t0 = t3; }
 #endif

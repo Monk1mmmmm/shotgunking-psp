@@ -6,6 +6,7 @@
 #include "timing.h"
 #include "input.h"
 #include "audio.h"
+#include "music_at3.h"
 #include <pspkernel.h>
 #include <pspdisplay.h>
 #include <pspctrl.h>
@@ -71,10 +72,13 @@ static int audio_thread(SceSize args, void *argp)
     int k = 0;
     while (g_audrun) {
         uint64_t m0 = sceKernelGetSystemTimeWide();
+        at3_service();   /* ATRAC3 music: decode ahead on the Media Engine, outside the audio lock */
+        uint64_t m1 = sceKernelGetSystemTimeWide();
         g_prof_mix = 1;
         audio_mix(buf[k], AUD_SAMPLES);
         g_prof_mix = 0;
-        { extern unsigned g_amix_us; g_amix_us += (unsigned)(sceKernelGetSystemTimeWide() - m0); }
+        { extern unsigned g_amix_us; g_amix_us += (unsigned)(sceKernelGetSystemTimeWide() - m1); }
+        (void)m0;
         sceAudioOutputPannedBlocking(g_audch, PSP_AUDIO_VOLUME_MAX, PSP_AUDIO_VOLUME_MAX, buf[k]);
         k ^= 1;
     }

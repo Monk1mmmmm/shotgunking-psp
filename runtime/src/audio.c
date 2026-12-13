@@ -11,6 +11,7 @@
 #define STB_VORBIS_NO_PUSHDATA_API
 #define STB_VORBIS_HEADER_ONLY
 #include "../../third_party/stb/stb_vorbis.c"
+#include "music_at3.h"
 
 #ifndef __PSP__
 #include <pthread.h>
@@ -57,6 +58,7 @@ typedef struct Voice {
     Sample *s;
     uint64_t pos;                 /* 32.32 frame position */
     stb_vorbis *v;                /* ogg decoder (owned) */
+    At3 *a;                       /* ATRAC3 stream (PSP), instead of v */
     uint32_t bstart, bn;          /* decoded window [bstart, bstart+bn) */
     int16_t buf[SBUF * 2];
 } Voice;
@@ -111,6 +113,7 @@ static stb_vorbis *dec_take(Sample *s)
 
 static void voice_close(Voice *v)
 {
+    if (v->a) { at3_close(v->a); v->a = NULL; }
     if (v->v) {
         if (v->s && (v->s->ogg || v->s->oggpath)) dec_put(v->s, v->v);
         else stb_vorbis_close(v->v);   /* closes the FILE* of a streamed track too */
@@ -131,6 +134,12 @@ static void voice_open_(Voice *v, Sample *s, uint32_t frame)
     v->s = s;
     v->pos = (uint64_t)frame << 32;
     if (s && s->adpcm) { v->bstart = 0; v->bn = 0; return; }
+    if (s && s->at3) {
+        v->a = at3_open(s->oggpath, frame);
+        if (!v->a) { fprintf(stderr, "[audio] ATRAC3 open failed for '%s'\n", s->name); v->s = NULL; return; }
+        v->bstart = frame; v->bn = 0;
+        return;
+    }
     if (s && (s->ogg || s->oggpath)) {
         int err = 0;
         if ((v->v = dec_take(s))) {
@@ -205,6 +214,24 @@ static int voice_frame(Voice *v, uint32_t idx, int *l, int *r)
         else { *l = s->pcm[idx * 2]; *r = s->pcm[idx * 2 + 1]; }
         return 1;
     }
+    if (s->at3) {
+        /* frames come from the stream's ring in order; a pass boundary is the end of the track */
+        if (!v->a) return 0;
+        while (idx >= v->bstart + v->bn) {
+            v->bstart += v->bn; v->bn = 0;
+            int why;
+            uint32_t got = at3_read(v->a, v->buf, SBUF, &why);
+            if (!got) {
+                if (why == AT3_BOUNDARY) return 0;
+                *l = *r = 0;   /* not decoded yet: silence, the position moves on and the stream catches up */
+                return 1;
+            }
+            v->bn = got;
+        }
+        uint32_t o = idx - v->bstart;
+        *l = v->buf[o * 2]; *r = v->buf[o * 2 + 1];
+        return 1;
+    }
     if (!v->v) return 0;
     if (idx < v->bstart) { stb_vorbis_seek(v->v, idx); v->bstart = idx; v->bn = 0; }
     while (idx >= v->bstart + v->bn) {
@@ -226,7 +253,10 @@ static void voice_end(Chan *c, Voice *v, int use_queue)
     if (!c->is_music) { voice_close(v); return; }
     if (use_queue && c->queued) { Sample *q = c->queued; c->queued = NULL; voice_open(v, q, 0); return; }
     if (c->loop) {
-        if (v->s->ogg || v->s->oggpath) voice_open(v, v->s, 0); else v->pos = 0;
+        if (v->a) {   /* the stream already decodes the next pass: carry on from its start */
+            at3_skip_pass(v->a);
+            v->pos &= 0xffffffffu; v->bstart = v->bn = 0;
+        } else if (v->s->ogg || v->s->oggpath) voice_open(v, v->s, 0); else v->pos = 0;
         return;
     }
     voice_close(v);
@@ -293,7 +323,7 @@ void audio_mix(int16_t *out, int n)
                     else if (pan > 0) l_ = l_ * (127 - pan) / 128; \
                     acc[i * 2] += l_; acc[i * 2 + 1] += r_; } while (0)
                 if (s->ogg || s->oggpath) {          /* music: frames already decoded */
-                    if (v->v) {
+                    if (v->v || v->a) {
                         uint32_t lo = v->bstart, hi = v->bstart + v->bn;
                         if (hi > s->frames) hi = s->frames;
                         const int16_t *bf = v->buf;
@@ -510,6 +540,10 @@ Sample *audio_load(int music, const char *name, const char *path, double vol)
             fclose(f);
             s->frames = x0; s->rate = x1 & 0xffffff; s->chans = 2;
             s->oggpak = 1;
+            if (x1 & 0x40000000u) {   /* tools/package_psp.py --music at3: an ATRAC3 file under the .ogg name */
+                s->at3 = 1;
+                if (!at3_available()) fprintf(stderr, "[warn] '%s' is ATRAC3 but sceAtrac is not available\n", path);
+            }
             s->oggpath = strdup(path);
             goto loaded;
         }
