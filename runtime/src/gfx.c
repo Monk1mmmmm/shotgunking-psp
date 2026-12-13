@@ -197,6 +197,18 @@ void gfx_hline(int y, int x0, int x1)
         return;
     }
     Surface *T = ST->target;
+#ifdef __PSP__
+    if (T->gpu && !HS_HALF && ST->blend_identity) {   /* fill pattern on the GE: one repeating-texture quad */
+        int a = HX(x0), b = HX(x1 + 1), ya = HY(y), yb = HY(y + 1);
+        if (a < 0) a = 0;
+        if (b > T->hw) b = T->hw;
+        if (ya < 0) ya = 0;
+        if (yb > T->hh) yb = T->hh;
+        if (b > a && yb > ya)
+            gpu_pattern(a, ya, b, yb, (unsigned)ST->fillp, ST->drawpal[ST->col1], ST->drawpal[ST->col2], ST->fillp_twocolor);
+        return;
+    }
+#endif
     if (T->hpx && !T->gpu && !HS_HALF && x0 >= 0 && y >= 0 && 2 * (x1 + 1) <= T->hw && 2 * y + 2 <= T->hh) {
         /* 2x buffer, fill pattern and/or blend: same colours as gfx_plot, written as 2x2 blocks in one loop */
         const uint8_t *bl = ST->blend;

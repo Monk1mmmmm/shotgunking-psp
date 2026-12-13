@@ -85,7 +85,7 @@ static int math_ceil (lua_State *L) {
 }
 
 static int math_floor (lua_State *L) {
-  lua_pushnumber(L, l_mathop(floor)(luaL_checknumber(L, 1)));
+  lua_pushnumber(L, luai_floor(luaL_checknumber(L, 1)));
   return 1;
 }
 
@@ -104,7 +104,7 @@ static int math_modf (lua_State *L) {
 }
 
 static int math_sqrt (lua_State *L) {
-  lua_pushnumber(L, l_mathop(sqrt)(luaL_checknumber(L, 1)));
+  lua_pushnumber(L, luai_sqrt(luaL_checknumber(L, 1)));
   return 1;
 }
 

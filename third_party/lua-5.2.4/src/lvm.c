@@ -527,9 +527,77 @@ void luaV_finishOp (lua_State *L) {
         else { Protect(luaV_arith(L, ra, rb, rc, tm)); } }
 
 
+/*
+** Sugar: fast paths for table reads and writes that skip luaV_gettable/luaV_settable and luaH_get's type switch
+** (a number key that is a whole number inside the array part reads the array slot directly, a short string key
+** goes straight to luaH_getstr). Same results as the generic path: a nil result still goes through it for the
+** __index metamethod, and a write takes the fast path only over an existing non-nil value (where __newindex
+** never applies), so table semantics are unchanged.
+*/
+#if defined(__GNUC__)
+#define l_inline	__inline__
+#else
+#define l_inline	/* empty */
+#endif
+
+static l_inline const TValue *fastget (Table *h, const TValue *key) {
+  if (ttisshrstring(key)) {  /* luaH_getstr, inlined */
+    TString *ks = rawtsvalue(key);
+    Node *n = gnode(h, lmod(ks->tsv.hash, sizenode(h)));
+    do {
+      if (ttisshrstring(gkey(n)) && eqshrstr(rawtsvalue(gkey(n)), ks))
+        return gval(n);
+      n = gnext(n);
+    } while (n);
+    return luaO_nilobject;
+  }
+  if (ttisnumber(key)) {
+    int k;
+    lua_Number n = nvalue(key);
+    lua_number2int(k, n);
+    if (luai_numeq(cast_num(k), n) && cast(unsigned int, k - 1) < cast(unsigned int, h->sizearray))
+      return &h->array[k - 1];
+  }
+  return luaH_get(h, key);
+}
+
+#define fast_gettable(t,key,val) { \
+  const TValue *t_ = (t); TValue *key_ = (key); \
+  const TValue *res_; \
+  if (ttistable(t_) && (res_ = fastget(hvalue(t_), key_), \
+      !ttisnil(res_) || fasttm(L, hvalue(t_)->metatable, TM_INDEX) == NULL)) \
+    { setobj2s(L, val, res_); } \
+  else Protect(luaV_gettable(L, t_, key_, val)); }
+
+#define fast_settable(t,key,v) { \
+  const TValue *t_ = (t); TValue *key_ = (key); TValue *v_ = (v); \
+  TValue *slot_; \
+  if (ttistable(t_) && (slot_ = cast(TValue *, fastget(hvalue(t_), key_)), !ttisnil(slot_))) { \
+    Table *h_ = hvalue(t_); \
+    setobj2t(L, slot_, v_); \
+    invalidateTMcache(h_); \
+    luaC_barrierback(L, obj2gco(h_), v_); \
+  } \
+  else Protect(luaV_settable(L, t_, key_, v_)); }
+
+
+/*
+** Sugar: threaded dispatch with GCC computed goto (each opcode jumps straight to the next one's code; no switch
+** bounds check and no jump back to the loop head). LUA_SWITCH_DISPATCH builds the plain switch.
+*/
+#if defined(__GNUC__) && !defined(LUA_SWITCH_DISPATCH)
+#define LUA_GOTO_DISPATCH
+#endif
+
+#if defined(LUA_GOTO_DISPATCH)
+#define vmdispatch(o)	goto *disptab[o];
+#define vmcase(l,b)	L_##l: {b}  vmnext;
+#define vmcasenb(l,b)	L_##l: {b}		/* nb = no break */
+#else
 #define vmdispatch(o)	switch(o)
 #define vmcase(l,b)	case l: {b}  break;
 #define vmcasenb(l,b)	case l: {b}		/* nb = no break */
+#endif
 
 void luaV_execute (lua_State *L) {
   CallInfo *ci = L->ci;
@@ -541,16 +609,64 @@ void luaV_execute (lua_State *L) {
   cl = clLvalue(ci->func);
   k = cl->p->k;
   base = ci->u.l.base;
+#if defined(LUA_GOTO_DISPATCH)
+  static const void *const disptab[NUM_OPCODES] = {
+    &&L_OP_MOVE,
+    &&L_OP_LOADK,
+    &&L_OP_LOADKX,
+    &&L_OP_LOADBOOL,
+    &&L_OP_LOADNIL,
+    &&L_OP_GETUPVAL,
+    &&L_OP_GETTABUP,
+    &&L_OP_GETTABLE,
+    &&L_OP_SETTABUP,
+    &&L_OP_SETUPVAL,
+    &&L_OP_SETTABLE,
+    &&L_OP_NEWTABLE,
+    &&L_OP_SELF,
+    &&L_OP_ADD,
+    &&L_OP_SUB,
+    &&L_OP_MUL,
+    &&L_OP_DIV,
+    &&L_OP_MOD,
+    &&L_OP_POW,
+    &&L_OP_UNM,
+    &&L_OP_NOT,
+    &&L_OP_LEN,
+    &&L_OP_CONCAT,
+    &&L_OP_JMP,
+    &&L_OP_EQ,
+    &&L_OP_LT,
+    &&L_OP_LE,
+    &&L_OP_TEST,
+    &&L_OP_TESTSET,
+    &&L_OP_CALL,
+    &&L_OP_TAILCALL,
+    &&L_OP_RETURN,
+    &&L_OP_FORLOOP,
+    &&L_OP_FORPREP,
+    &&L_OP_TFORCALL,
+    &&L_OP_TFORLOOP,
+    &&L_OP_SETLIST,
+    &&L_OP_CLOSURE,
+    &&L_OP_VARARG,
+    &&L_OP_EXTRAARG,
+  };
+#endif
   /* main loop of interpreter */
   for (;;) {
-    Instruction i = *(ci->u.l.savedpc++);
+    Instruction i;
     StkId ra;
-    if ((L->hookmask & (LUA_MASKLINE | LUA_MASKCOUNT)) &&
-        (--L->hookcount == 0 || L->hookmask & LUA_MASKLINE)) {
-      Protect(traceexec(L));
-    }
     /* WARNING: several calls may realloc the stack and invalidate `ra' */
-    ra = RA(i);
+#define vmfetch { \
+    i = *(ci->u.l.savedpc++); \
+    if ((L->hookmask & (LUA_MASKLINE | LUA_MASKCOUNT)) && \
+        (--L->hookcount == 0 || L->hookmask & LUA_MASKLINE)) { \
+      Protect(traceexec(L)); \
+    } \
+    ra = RA(i); }
+#define vmnext { vmfetch; vmdispatch(GET_OPCODE(i)); }
+    vmfetch;
     lua_assert(base == ci->u.l.base);
     lua_assert(base <= L->top && L->top < L->stack + L->stacksize);
     vmdispatch (GET_OPCODE(i)) {
@@ -583,14 +699,14 @@ void luaV_execute (lua_State *L) {
       )
       vmcase(OP_GETTABUP,
         int b = GETARG_B(i);
-        Protect(luaV_gettable(L, cl->upvals[b]->v, RKC(i), ra));
+        fast_gettable(cl->upvals[b]->v, RKC(i), ra);
       )
       vmcase(OP_GETTABLE,
-        Protect(luaV_gettable(L, RB(i), RKC(i), ra));
+        fast_gettable(RB(i), RKC(i), ra);
       )
       vmcase(OP_SETTABUP,
         int a = GETARG_A(i);
-        Protect(luaV_settable(L, cl->upvals[a]->v, RKB(i), RKC(i)));
+        fast_settable(cl->upvals[a]->v, RKB(i), RKC(i));
       )
       vmcase(OP_SETUPVAL,
         UpVal *uv = cl->upvals[GETARG_B(i)];
@@ -598,7 +714,7 @@ void luaV_execute (lua_State *L) {
         luaC_barrier(L, uv, ra);
       )
       vmcase(OP_SETTABLE,
-        Protect(luaV_settable(L, ra, RKB(i), RKC(i)));
+        fast_settable(ra, RKB(i), RKC(i));
       )
       vmcase(OP_NEWTABLE,
         int b = GETARG_B(i);
@@ -612,7 +728,7 @@ void luaV_execute (lua_State *L) {
       vmcase(OP_SELF,
         StkId rb = RB(i);
         setobjs2s(L, ra+1, rb);
-        Protect(luaV_gettable(L, rb, RKC(i), ra));
+        fast_gettable(rb, RKC(i), ra);
       )
       vmcase(OP_ADD,
         arith_op(luai_numadd, TM_ADD);

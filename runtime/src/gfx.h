@@ -55,6 +55,7 @@ void gpu_fill(int x0, int y0, int x1, int y1, int c);                           
 int  gpu_get(int x, int y);
 void gpu_set(int x, int y, int c);
 void gpu_clear(int c);
+void gpu_pattern(int x0, int y0, int x1, int y1, unsigned pat, int c1, int c2, int two);   /* fillp span */
 void gpu_target_changed(Surface *s);
 void gpu_dirty(Surface *s);
 int  gpu_rot(const uint8_t *buf, const uint8_t *mask, int w, int h, int x0, int y0);   /* rotated sprite texels, 1 = drawn */                   /* CPU changed s's pixels (texture write-back) */

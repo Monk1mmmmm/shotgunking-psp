@@ -78,7 +78,20 @@ static int l_sleep(lua_State *L) { plat_delay((uint32_t)floor(lua_tonumber(L, 1)
 #include "plat.h"
 /* headless: fixed epoch so runs (RNG seed) are reproducible */
 int g_fixed_epoch;   /* --fixedseed (PSP tests) */
-static int l_rawtime(lua_State *L) { lua_pushnumber(L, plat_is_headless() || g_fixed_epoch ? 1700000000.0 : (double)time(NULL)); return 1; }
+/* rawtime(): Unix seconds. With float Lua numbers (PSP) 1.7e9 only comes out in 128 s steps, and the game's one
+   use is the RNG seed (bxor(flr(t()*1000), rawtime())), so the clock barely changed the seed between boots. The
+   float build returns the low 24 bits of the clock instead: exact in a float, and a new value every second. The
+   fixed test epoch (1700000000, a multiple of 128) is exact either way and stays as it was. */
+static int l_rawtime(lua_State *L)
+{
+    if (plat_is_headless() || g_fixed_epoch) { lua_pushnumber(L, (lua_Number)1700000000.0); return 1; }
+#if defined(LUA_NUMBER_FLOAT)
+    lua_pushnumber(L, (lua_Number)(int32_t)((uint32_t)time(NULL) & 0xffffffu));
+#else
+    lua_pushnumber(L, (double)time(NULL));
+#endif
+    return 1;
+}
 static int push_tm(lua_State *L, struct tm *t)
 {
     lua_pushinteger(L, t->tm_sec); lua_pushinteger(L, t->tm_min); lua_pushinteger(L, t->tm_hour);

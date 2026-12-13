@@ -6,6 +6,7 @@
 #include "timing.h"
 #include "input.h"
 #include "audio.h"
+#include "music_at3.h"
 #include <pspkernel.h>
 #include <pspdisplay.h>
 #include <pspctrl.h>
@@ -71,10 +72,13 @@ static int audio_thread(SceSize args, void *argp)
     int k = 0;
     while (g_audrun) {
         uint64_t m0 = sceKernelGetSystemTimeWide();
+        at3_service();   /* ATRAC3 music: decode ahead on the Media Engine, outside the audio lock */
+        uint64_t m1 = sceKernelGetSystemTimeWide();
         g_prof_mix = 1;
         audio_mix(buf[k], AUD_SAMPLES);
         g_prof_mix = 0;
-        { extern unsigned g_amix_us; g_amix_us += (unsigned)(sceKernelGetSystemTimeWide() - m0); }
+        { extern unsigned g_amix_us; g_amix_us += (unsigned)(sceKernelGetSystemTimeWide() - m1); }
+        (void)m0;
         sceAudioOutputPannedBlocking(g_audch, PSP_AUDIO_VOLUME_MAX, PSP_AUDIO_VOLUME_MAX, buf[k]);
         k ^= 1;
     }
@@ -299,9 +303,11 @@ void plat_loading_tick(void)
 #define IDX_OFF (FB_STRIDE * FB_H * 4 * 2)
 #define GLIST_WORDS (64 * 1024)
 static unsigned int __attribute__((aligned(64))) g_glist[GLIST_WORDS];
-static int g_gpu_on = 1, g_mode;          /* mode: 0 none, 1 textured, 2 flat */
+static int g_gpu_on = 1, g_mode;          /* mode: 0 none, 1 textured (T8 + CLUT), 2 flat, 3 fill pattern (8888) */
 static uint32_t g_frame = 1, g_clutv;
 static int g_clut_ok;
+static int g_pat_ok;                       /* the loaded pattern texture is g_pat_key's */
+static uint32_t g_pat_key[3];
 static const void *g_tptr;
 static int g_ttw, g_tth, g_tstride;
 typedef struct { uint32_t c; int16_t x, y, z, pad; } CVert;
@@ -344,7 +350,7 @@ static uint32_t *vram_idx(void) { return (uint32_t *)(0x44000000u + IDX_OFF); }
 static void gpu_batch_flush(void)
 {
     if (!g_nq) return;
-    if (g_mode == 1) {
+    if (g_mode == 1 || g_mode == 3) {
         TVert *v = sceGuGetMemory(2 * g_nq * sizeof(TVert));
         memcpy(v, g_tv, 2 * g_nq * sizeof(TVert));
         sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * g_nq, 0, v);
@@ -373,8 +379,9 @@ static void gpu_open(void)
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
     sceGuAlphaFunc(GU_GREATER, 0, 0xff);
     sceGuTexMode(GU_PSM_T8, 0, 0, 0);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
-    g_open = 1; g_mode = 0; g_clut_ok = 0; g_tptr = NULL; g_nq = 0;
+    g_open = 1; g_mode = 0; g_clut_ok = 0; g_tptr = NULL; g_nq = 0; g_pat_ok = 0;
     g_listgen++;
 }
 static unsigned g_gwaits, g_gwait_us;   /* --perf: CPU waits for the GE (the emulator does not time the GE) */
@@ -399,7 +406,12 @@ static void gpu_mode(int m)
     if (g_mode == m) return;
     gpu_batch_flush();
     gpu_open();
-    if (m == 1) { sceGuEnable(GU_TEXTURE_2D); sceGuEnable(GU_ALPHA_TEST); }
+    if (m == 3 || g_mode == 3) {   /* the pattern texture is 8888: texture state is re-set on the way in and out */
+        sceGuTexMode(m == 3 ? GU_PSM_8888 : GU_PSM_T8, 0, 0, 0);
+        if (m != 3) sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+        g_tptr = NULL; g_pat_ok = 0;
+    }
+    if (m == 1 || m == 3) { sceGuEnable(GU_TEXTURE_2D); sceGuEnable(GU_ALPHA_TEST); }
     else { sceGuDisable(GU_TEXTURE_2D); sceGuDisable(GU_ALPHA_TEST); }
     g_mode = m;
 }
@@ -458,6 +470,43 @@ void gpu_fill(int x0, int y0, int x1, int y1, int c)
     a->c = b->c = col;
     a->x = (int16_t)x0; a->y = (int16_t)y0; a->z = 0;
     b->x = (int16_t)x1; b->y = (int16_t)y1; b->z = 0;
+    g_nq++;
+}
+/* fill pattern span (fillp, identity blend, 2x buffer): buffer px (x0,y0)-(x1,y1) as one textured quad. The
+   texture is the 4x4 pattern at 2x (8x8 texels, colour = palette index, alpha 0 = the pattern's transparent bits),
+   repeated over the buffer with u,v = buffer coordinates, so texel (u,v) is game pixel (u/2, v/2)'s pattern bit,
+   exactly what gfx_plot picks. Replaces one 2x2 quad per pixel. */
+void gpu_pattern(int x0, int y0, int x1, int y1, unsigned pat, int c1, int c2, int two)
+{
+    if (x0 >= FB_W || y0 >= FB_H) return;
+    if (x1 > FB_W) x1 = FB_W;
+    if (y1 > FB_H) y1 = FB_H;
+    gpu_mode(3);
+    uint32_t key0 = pat & 0xffff, key1 = (uint32_t)(c1 & 0xff) | (uint32_t)(c2 & 0xff) << 8, key2 = (uint32_t)two;
+    if (!g_pat_ok || g_pat_key[0] != key0 || g_pat_key[1] != key1 || g_pat_key[2] != key2) {
+        gpu_batch_flush();
+        gpu_open();
+        uint32_t *t = sceGuGetMemory(8 * 8 * 4 + 64);
+        t = (uint32_t *)(((uintptr_t)t + 63) & ~(uintptr_t)63);
+        for (int v = 0; v < 8; v++)
+            for (int u = 0; u < 8; u++) {
+                int bit = (pat >> ((((v >> 1) & 3) << 2) | ((u >> 1) & 3))) & 1;
+                t[v * 8 + u] = bit ? (two ? 0xff000000u | (uint32_t)(c2 & 0xff) : 0) : 0xff000000u | (uint32_t)(c1 & 0xff);
+            }
+        sceGuTexImage(0, 8, 8, 8, t);
+        sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+        sceGuTexFlush();
+        g_pat_key[0] = key0; g_pat_key[1] = key1; g_pat_key[2] = key2; g_pat_ok = 1;
+    }
+    if (g_nq) {   /* the same span continued on the next row(s): extend the previous quad */
+        TVert *a = &g_tv[2 * g_nq - 2], *b = a + 1;
+        if (a->x == x0 && b->x == x1 && b->y == y0) { b->y = (int16_t)y1; b->v = (uint16_t)y1; return; }
+    }
+    if (g_nq == MAXQ) gpu_batch_flush();
+    gpu_mode(3);
+    TVert *a = &g_tv[2 * g_nq], *b = a + 1;
+    a->u = (uint16_t)x0; a->v = (uint16_t)y0; a->x = (int16_t)x0; a->y = (int16_t)y0; a->z = 0;
+    b->u = (uint16_t)x1; b->v = (uint16_t)y1; b->x = (int16_t)x1; b->y = (int16_t)y1; b->z = 0;
     g_nq++;
 }
 /* the texture for source column range [ua, ub) of row sy of surface sh: sets it when it changed */

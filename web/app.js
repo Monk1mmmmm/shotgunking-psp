@@ -241,7 +241,7 @@ go.addEventListener("click", async () => {
       lang: [...game.lang].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, data]) => ({ name, data })),
       icon0: art.icon0, pic1: art.pic1,
     }, {
-      cjk: $("cjk").checked, snd0: $("snd0").checked, log: say, progress,
+      cjk: $("cjk").checked, snd0: $("snd0").checked, music: $("at3music").checked ? "at3" : "vorbis", log: say, progress,
       audio: (op, name, bytes, args) => pool.run(op, name, bytes, args),
     });
     setStatus("Making the zip...");

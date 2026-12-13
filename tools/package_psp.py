@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Make the PSP game folder from YOUR copy of the game (see prepare_game.py) and the built EBOOT.
 
-    tools/package_psp.py [--game game/] [--out build/psp_game] [--cjk] [--music-rate 32000] [--music-q 2]
-                         [--no-convert]
+    tools/package_psp.py [--game game/] [--out build/psp_game] [--cjk] [--music at3|vorbis]
+                         [--music-rate 32000] [--music-q 2] [--no-convert]
 
 Output: <out>/PSP/GAME/SHOTGUNKING/  -> copy the PSP folder to the memory stick root.
     EBOOT.PBP                 with XMB icon/background (Pillow) and music (atracdenc, optional) from your title art;
                               your own game/xmb/icon0.* (144x80) and game/xmb/pic1.* (480x272) are used instead
     extracted/data.pak        the archive in one file (runtime/src/vfs.c): sfx as IMA-ADPCM WAV (4x smaller, decoded
-                              while mixing), music re-encoded to <music-rate> Hz vorbis (streamed from the stick)
+                              while mixing), music as ATRAC3 LP2 (--music at3, the default when atracdenc is on
+                              PATH: decoded by the PSP's Media Engine) or <music-rate> Hz vorbis (decoded by the
+                              CPU), streamed from the stick either way
     extracted/exe_lua, extracted/builtin_fonts, runtime/lua/psp*.lua, lang/
 CJK TTF fonts (indienovaBC, Galmuri11: ~13.7 MB) are left out unless --cjk; the PSP language menu then
 hides the languages that need them (runtime/lua/psp.lua reads extracted/data/psp_fonts.txt).
@@ -44,6 +46,72 @@ def conv_music(src, dst, rate, q):
     ffmpeg(["-i", src, "-ar", str(rate), "-c:a", "libvorbis", "-q:a", str(q), dst])
 
 
+def riff_chunks(b):
+    c, o = {}, 12
+    while o + 8 <= len(b):
+        n = struct.unpack_from("<I", b, o + 4)[0]
+        c[bytes(b[o:o + 4])] = (o + 8, n)
+        o += 8 + n + (n & 1)
+    return c
+
+
+def finish_at3(data, loop):
+    """atracdenc's RIFF -> what sceAtrac plays: fact = (samples, encoder delay >= 2048); with loop, a WAV 'smpl'
+    chunk with one loop over the whole clip (the XMB stays silent without it). As ftl-psp tools/pbp_art.py
+    finish_snd0. In-game music needs no smpl chunk: the runtime loops it (runtime/src/music_at3.c)."""
+    b = bytearray(data)
+    if b[:4] != b"RIFF" or b[8:12] != b"WAVE":
+        raise ValueError("encoder output is not RIFF/WAVE")
+    c = riff_chunks(b)
+    if not {b"fmt ", b"fact", b"data"} <= c.keys():
+        raise ValueError("ATRAC3 RIFF lacks fmt/fact/data")
+    fo, fl = c[b"fact"]
+    fmt = c[b"fmt "][0]
+    tag, ch, rate = struct.unpack_from("<HHI", b, fmt)
+    align = struct.unpack_from("<H", b, fmt + 12)[0]
+    if (tag, ch, rate, align) != (0x270, 2, 44100, 384) or fl < 8:
+        raise ValueError("expected ATRAC3 LP2 stereo 44.1 kHz, got tag %#x ch %d %d Hz align %d" % (tag, ch, rate, align))
+    if b"smpl" in c:
+        return bytes(b)
+    delay = max(2048, struct.unpack_from("<I", b, fo + 4)[0])
+    total = c[b"data"][1] // align * 1024 - delay - 69   # 1024 samples per LP2 frame
+    struct.pack_into("<II", b, fo, total, delay)
+    if not loop:
+        return bytes(b)
+    # smpl: manufacturer, product, sample period (ns), MIDI note, pitch fraction, SMPTE format, SMPTE offset,
+    # loop count, sampler data; loop: id, type (forward), start, end, fraction, play count (0 = forever)
+    body = struct.pack("<15I", 0, 0, 22676, 60, 0, 0, 0, 1, 24, 0, 0, delay, total + delay - 1, 0, 0)
+    at = fo + fl + (fl & 1)
+    b[at:at] = b"smpl" + struct.pack("<I", len(body)) + body
+    struct.pack_into("<I", b, 4, len(b) - 8)
+    return bytes(b)
+
+
+def conv_music_at3(src, dst):
+    """ATRAC3 LP2 (132 kbit/s stereo 44.1 kHz) under the track's .ogg name: the runtime tells it by the pack index"""
+    wav, at3 = dst + ".tmp.wav", dst + ".tmp.at3"
+    try:
+        ffmpeg(["-i", src, "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", wav])
+        subprocess.run([shutil.which("atracdenc"), "-e", "atrac3", "--container", "riff", "-i", wav, "-o", at3],
+                       check=True, stdout=subprocess.DEVNULL)
+        data = finish_at3(open(at3, "rb").read(), False)
+        open(dst, "wb").write(data)
+    finally:
+        for f in (wav, at3):
+            if os.path.exists(f):
+                os.remove(f)
+
+
+def at3_info(path):
+    """(samples, 44100 | channels << 24 | 1 << 30) of an ATRAC3 RIFF: bit 30 tells the runtime it is ATRAC3"""
+    b = open(path, "rb").read(4096)
+    c = riff_chunks(b)
+    if b"fact" not in c or b"fmt " not in c:
+        return 0, 0
+    ch, rate = struct.unpack_from("<HI", b, c[b"fmt "][0] + 2)
+    return struct.unpack_from("<I", b, c[b"fact"][0])[0], rate | ch << 24 | 1 << 30
+
+
 def ogg_info(path):
     """(samples, rate | channels << 24) from the last page's granule position and the identification header"""
     d = open(path, "rb").read()
@@ -71,7 +139,9 @@ def write_pak(src, out):
         size = os.path.getsize(p)
         x0 = x1 = 0
         if name.lower().endswith(".ogg"):
-            x0, x1 = ogg_info(p)
+            with open(p, "rb") as f:
+                riff = f.read(4) == b"RIFF"
+            x0, x1 = at3_info(p) if riff else ogg_info(p)
         entries.append((name, off, size, x0, x1))
         blobs.append((off, p))
         off = (off + size + 63) & ~63
@@ -160,36 +230,8 @@ SND0_SECONDS, SND0_FADE, SND0_MAX = 20, 3, 400 * 1024
 
 
 def finish_snd0(data):
-    """atracdenc's RIFF -> what the XMB plays: fact = (samples, encoder delay >= 2048) and a WAV 'smpl' chunk with
-    one loop over the whole clip (the XMB stays silent without it). As ftl-psp tools/pbp_art.py finish_snd0."""
-    b = bytearray(data)
-    if b[:4] != b"RIFF" or b[8:12] != b"WAVE":
-        raise ValueError("encoder output is not RIFF/WAVE")
-    c, o = {}, 12
-    while o + 8 <= len(b):
-        n = struct.unpack_from("<I", b, o + 4)[0]
-        c[bytes(b[o:o + 4])] = (o + 8, n)
-        o += 8 + n + (n & 1)
-    if not {b"fmt ", b"fact", b"data"} <= c.keys():
-        raise ValueError("ATRAC3 RIFF lacks fmt/fact/data")
-    fo, fl = c[b"fact"]
-    fmt = c[b"fmt "][0]
-    tag, ch, rate = struct.unpack_from("<HHI", b, fmt)
-    align = struct.unpack_from("<H", b, fmt + 12)[0]
-    if (tag, ch, rate, align) != (0x270, 2, 44100, 384) or fl < 8:
-        raise ValueError("expected ATRAC3 LP2 stereo 44.1 kHz, got tag %#x ch %d %d Hz align %d" % (tag, ch, rate, align))
-    if b"smpl" in c:
-        return bytes(b)
-    delay = max(2048, struct.unpack_from("<I", b, fo + 4)[0])
-    total = c[b"data"][1] // align * 1024 - delay - 69   # 1024 samples per LP2 frame
-    struct.pack_into("<II", b, fo, total, delay)
-    # smpl: manufacturer, product, sample period (ns), MIDI note, pitch fraction, SMPTE format, SMPTE offset,
-    # loop count, sampler data; loop: id, type (forward), start, end, fraction, play count (0 = forever)
-    body = struct.pack("<15I", 0, 0, 22676, 60, 0, 0, 0, 1, 24, 0, 0, delay, total + delay - 1, 0, 0)
-    at = fo + fl + (fl & 1)
-    b[at:at] = b"smpl" + struct.pack("<I", len(body)) + body
-    struct.pack_into("<I", b, 4, len(b) - 8)
-    return bytes(b)
+    """SND0.AT3 for the XMB: fact delay and a smpl loop (finish_at3)"""
+    return finish_at3(data, True)
 
 
 def xmb_snd0(ext, tmp):
@@ -248,12 +290,21 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "psp_game"))
     ap.add_argument("--eboot", default=os.path.join(ROOT, "build", "psp", "EBOOT.PBP"))
     ap.add_argument("--cjk", action="store_true", help="include the CJK fonts (+13.7 MB, more RAM when used)")
+    ap.add_argument("--music", choices=("at3", "vorbis"), default=None,
+                    help="music format: at3 (Media Engine decode; default when atracdenc is on PATH) or vorbis")
     ap.add_argument("--music-rate", type=int, default=32000)
     ap.add_argument("--music-q", type=float, default=2)
     ap.add_argument("--no-snd0", action="store_true", help="no XMB music even if atracdenc is installed")
     ap.add_argument("--no-convert", action="store_true", help="copy audio as is (quick test builds)")
     a = ap.parse_args()
 
+    if a.music is None:
+        a.music = "at3" if shutil.which("atracdenc") else "vorbis"
+        if a.music == "vorbis":
+            print("music: atracdenc not found on PATH: vorbis music (decoded by the CPU). "
+                  "With atracdenc (github.com/dcherednik/atracdenc) music is ATRAC3, decoded by the Media Engine.")
+    elif a.music == "at3" and not shutil.which("atracdenc"):
+        raise SystemExit("error: --music at3 needs atracdenc on PATH (github.com/dcherednik/atracdenc)")
     prepare_game.require_game(a.game)
     if not os.path.exists(a.eboot):
         raise SystemExit("error: %s not built (psp-cmake -B build/psp runtime && cmake --build build/psp)" % a.eboot)
@@ -293,11 +344,14 @@ def main():
                     shutil.copy2(s, d)
                 continue
             if os.path.exists(d) and os.path.getmtime(d) >= os.path.getmtime(s):
-                continue   # already converted
+                with open(d, "rb") as f:
+                    riff = f.read(4) == b"RIFF"
+                if low.endswith(".wav") or riff == (a.music == "at3"):
+                    continue   # already converted (to the chosen music format)
             if low.endswith(".wav"):
                 jobs.append((conv_sfx, s, d))
             else:
-                jobs.append((conv_music, s, d, a.music_rate, a.music_q))
+                jobs.append((conv_music_at3, s, d) if a.music == "at3" else (conv_music, s, d, a.music_rate, a.music_q))
     open(os.path.join(dst_data, "psp_fonts.txt"), "w").write("\n".join(sorted(fonts)) + "\n")
     print("converting %d audio files..." % len(jobs))
     with ThreadPoolExecutor(os.cpu_count() or 4) as ex:

@@ -21,7 +21,7 @@ which it only runs offline).
 | `convert.js` | the packaging: sgr decrypt + unpack, exe prelude chunks and built-in fonts, CJK font filter, `data.pak` (SKPK), EBOOT.PBP section rewrite, SND0 RIFF fix, title-screen XMB art. Same output as the Python tools |
 | `worker.js` | audio worker (the page runs one per CPU core): calls the WebAssembly below on one file |
 | `png.js`, `zip.js` | PNG read / write, stored ZIP writer |
-| `native/skaudio.c` | sfx WAV -> IMA ADPCM (22050 Hz mono, 1024-byte blocks), music -> 32 kHz Vorbis q2, the 20 s XMB clip. stb_vorbis decodes, libvorbis encodes, own resampler |
+| `native/skaudio.c` | sfx WAV -> IMA ADPCM (22050 Hz mono, 1024-byte blocks), whole music tracks -> 44.1 kHz WAV for atracdenc (in-game music is ATRAC3 LP2, decoded by the PSP's Media Engine; the page's checkbox off: 32 kHz Vorbis q2), the 20 s XMB clip. stb_vorbis decodes, libvorbis encodes, own resampler |
 | `native/pcm_io_wav.cpp` | WAV input for atracdenc in place of libsndfile |
 | `build_site.py` | fetches the pinned libogg / libvorbis / atracdenc sources, builds both with Emscripten, assembles the site (+ `runtime/lua/psp*.lua`, `EBOOT.PBP` + `eboot.json`) |
 | `test_node.mjs` | runs the converter in Node on a real game folder |

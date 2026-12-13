@@ -16,6 +16,7 @@ typedef struct Sample {
     uint8_t *ogg; size_t ogglen;  /* compressed in memory, decoded per voice (unused when streamed from a file) */
     char *oggpath;           /* OGG streamed from disk per voice: archive name if oggpak, else host path */
     int oggpak;
+    int at3;                 /* PSP: the pack entry is ATRAC3 (decoded on the Media Engine, music_at3.c) */
     uint8_t *adpcm; size_t adpcmlen; /* IMA ADPCM WAV blocks, decoded per voice */
     uint32_t balign, spb;    /* ADPCM block bytes / samples per block (mono) */
     uint32_t step;           /* 16.16 = 65536*rate/out_rate */

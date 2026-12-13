@@ -10,6 +10,8 @@
  *                                                a stretch of an Ogg Vorbis file as 44100 Hz stereo 16-bit WAV
  *                                                with a 0.3 s fade-in and a FADE s fade-out: the input of the
  *                                                ATRAC3 encoder for the XMB music (SND0.AT3)
+ *   skaudio track IN.ogg OUT.wav                 the whole track as 44100 Hz stereo 16-bit WAV, no fades: the input
+ *                                                of the ATRAC3 encoder for the in-game music
  *
  * Decoding: stb_vorbis (third_party/stb). Encoding: libvorbis + libogg (fetched by web/build_site.py).
  * Exit code 0 on success, 1 with a message on stderr otherwise. main() can be called again (Emscripten
@@ -380,7 +382,7 @@ static int cmd_music(const char *src, const char *dst, int rate, float q)
 }
 
 /* ---------------------------------------------------------------- clip for SND0 */
-static int cmd_clip(const char *src, const char *dst, double start, double secs, double fade)
+static int cmd_clip_(const char *src, const char *dst, double start, double secs, double fade, double fade_in)
 {
     size_t n;
     uint8_t *d = read_file(src, &n);
@@ -398,7 +400,7 @@ static int cmd_clip(const char *src, const char *dst, double start, double secs,
     free(in.s);
     Pcm m = resample(&cut, 44100);
     free(cut.s);
-    size_t fin = (size_t)(0.3 * 44100), fout = (size_t)(fade * 44100);
+    size_t fin = (size_t)(fade_in * 44100), fout = (size_t)(fade * 44100);
     for (size_t i = 0; i < m.frames; i++) {
         float g = 1;
         if (i < fin) g = (float)i / fin;
@@ -424,13 +426,25 @@ static int cmd_clip(const char *src, const char *dst, double start, double secs,
     return 0;
 }
 
+static int cmd_clip(const char *src, const char *dst, double start, double secs, double fade)
+{
+    return cmd_clip_(src, dst, start, secs, fade, 0.3);
+}
+
+/* ---------------------------------------------------------------- whole track for in-game ATRAC3 music */
+static int cmd_track(const char *src, const char *dst)
+{
+    return cmd_clip_(src, dst, 0, 1e9, 0, 0);   /* all of it, 44.1 kHz stereo, no fades (it loops) */
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[1], "sfx")) return cmd_sfx(argv[2], argv[3]);
     if (argc == 6 && !strcmp(argv[1], "music")) return cmd_music(argv[2], argv[3], atoi(argv[4]), (float)atof(argv[5]));
+    if (argc == 4 && !strcmp(argv[1], "track")) return cmd_track(argv[2], argv[3]);
     if (argc == 7 && !strcmp(argv[1], "clip"))
         return cmd_clip(argv[2], argv[3], atof(argv[4]), atof(argv[5]), atof(argv[6]));
     fprintf(stderr, "usage: skaudio sfx IN.wav OUT.wav | music IN.ogg OUT.ogg RATE QUALITY |"
-                    " clip IN.ogg OUT.wav START SECONDS FADE\n");
+                    " clip IN.ogg OUT.wav START SECONDS FADE | track IN.ogg OUT.wav\n");
     return 2;
 }
