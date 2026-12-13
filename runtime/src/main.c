@@ -53,7 +53,7 @@ static void log_game_state(void)
     lua_pop(G_L, 1);
 }
 static int g_hwprof;
-static int g_memlog, g_perf, g_slowms = 40, prof_from = -1, g_skip, g_nskip, gc_pause, gc_stepmul;
+static int g_idlegc = -1, g_memlog, g_perf, g_slowms = 40, prof_from = -1, g_skip, g_nskip, gc_pause, gc_stepmul;
 
 int main(int argc, char **argv)
 {
@@ -112,6 +112,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--fixedseed")) { extern int g_fixed_epoch; g_fixed_epoch = 1; }
         else if (!strcmp(argv[i], "--apitime")) g_apitime = 1;
         else if (!strcmp(argv[i], "--nomusic")) { extern int g_nomusic; g_nomusic = 1; }
+        else if (!strcmp(argv[i], "--idlegc") && i + 1 < argc) g_idlegc = atoi(argv[++i]);   /* GC steps in spare frame time: 1 on, 0 off */
         else if (!strcmp(argv[i], "--gcpause") && i + 1 < argc) gc_pause = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--gcstepmul") && i + 1 < argc) gc_stepmul = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--frameskip") && i + 1 < argc) g_skip = atoi(argv[++i]);
@@ -137,6 +138,10 @@ int main(int argc, char **argv)
     if (!gc_pause) gc_pause = 140;
     if (!gc_stepmul) gc_stepmul = 300;
 #endif
+#ifdef __PSP__
+    if (g_idlegc < 0) g_idlegc = 1;   /* PPSSPP bot play: time in slow updates -17%, worst turn 410 -> 359 ms */
+#endif
+    if (g_idlegc < 0) g_idlegc = 0;
     if (gc_pause) lua_gc(G_L, LUA_GCSETPAUSE, gc_pause);
     if (gc_stepmul) lua_gc(G_L, LUA_GCSETSTEPMUL, gc_stepmul);
     uint32_t pu = 0, pd = 0, pp = 0, pmax = 0, umax = 0;
@@ -231,6 +236,16 @@ int main(int argc, char **argv)
             uint32_t g0 = plat_ticks();
             lua_gc(G_L, LUA_GCCOLLECT, 0);
             fprintf(stderr, "[mem] f%d live %d KB (full gc %u ms)\n", f + 1, lua_gc(G_L, LUA_GCCOUNT, 0), (unsigned)(plat_ticks() - g0));
+        }
+        if (g_idlegc > 0 && lim) {
+            /* spare time before the frame boundary goes to incremental GC steps, so the collector's work is done
+               in frames that have time left instead of landing as a long step inside a heavy (turn) frame. Stops
+               at the end of a cycle: one cycle per frame at most. Under --virtclock nothing sleeps, so the budget
+               is the frame's own time left (frame start + limit), which is what a real run would sleep. */
+            extern int g_virtclock;
+            uint32_t end = (g_virtclock ? t0 : time_next_ms()) + lim - 2;
+            while ((int32_t)(end - plat_ticks()) > 0)
+                if (lua_gc(G_L, LUA_GCSTEP, 0)) break;
         }
         time_turnover();
         if (lim) due = time_next_ms();   /* limiter slept to the frame boundary: same clock for 'due' */
