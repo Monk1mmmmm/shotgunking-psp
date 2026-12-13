@@ -63,6 +63,10 @@ bilinear, Scale3x, nearest, re-drawn fonts) was tried and rejected - see git his
   (x,y) -> used for cards/slots (rows of 4).
 - `runtime/lua/psp.lua`: board y=4; left column = player cards, shells/shotgun, stats/info panel;
   right column = enemy cards, souls, FLOOR, TURN/messages. inter.dr redrawn per HUD group (no game code copied).
+- Overflow rules (2026-12-12): souls (up to 5) and wands (up to 3) at 1x in the right column under the enemy
+  cards (wands are off screen above the board otherwise); a shells/shields/grenades or barrels row too long for
+  the 52 px before the board turns into icon + count; with a gun special the stats show 5 at a time, paging
+  every 2.5 s.
 - Next session, in order:
   1. Verify cards at 1x in slots (need a run with cards: script pad presses through a level-up, or give cards
      via a debug patch) and the level-up/card-choice screen.
@@ -99,13 +103,12 @@ Build and run (game files are the user's own, in `game/`: data.sgr, shotgun_king
 ## Speed pass (2026-12-13)
 Measured with bot play in PPSSPP (PSP-1000 config): `tools/test/autoplay.lua` + `start_lvl5.lua`, args
 `--fixedseed --frameskip 0 --virtclock`; `tools/test/fn_timing.lua` times named functions per slow update.
-- Level start (card pick + stack rebuild): 1.0-2.5 s -> 0.44-0.57 s. build_stack parses every card field once per
-  rebuild (psp_setup_cache) instead of once per piece; pick() compiles card needs once; is_card_available walks only
-  "need" fields (psp_need_fields). Picks and stacks checked identical (110 picks, ~120 stack builds).
-- Enemy turn: score_grid's piece loop native (psp_sg_pieces); turn hitches 83 -> 78 ms avg (91 turns). Scores equal to the Lua
-  (pairs order over table keys makes last-bit float differences between any two runs, also before).
-- Board draw avg 11.6 -> 10.1 ms: draw-call coordinates floored without the double round trip (3 soft-float calls
-  each), piece/particle shadows (shpr) and sfillp_rst native. Frames pixel-identical to the unpatched Lua.
+Against main (after PR 2/4): floor start 490-910 -> 370-426 ms, turn hitch 73 -> 68 ms avg, draw 9.6 -> 8.3 ms,
+update 4.0 -> 3.6 ms. Frames pixel-identical to main, picks/stacks identical, AI scores equal.
+- build_stack parses every card field once per rebuild (psp_setup_cache) instead of once per piece.
+- score_grid's piece loop native (psp_sg_pieces).
+- Draw-call coordinates floored without the double round trip (3 soft-float calls each); shpr (shadows of hopping
+  pieces and particles) and sfillp_rst native.
 - Leaks: none. 40k desktop frames: live Lua 2.9-3.3 MB after full GC; 27.6k PSP frames: live Lua 1.9-2.1 MB,
   C heap 12.8-14.8 MB in a flat 15.2-15.4 MB arena (`--memlog N` prints live KB after a full GC every N frames).
 - Tried, no gain: -O3 for Lua, gcpause 250, Lua 5.2 generational GC.

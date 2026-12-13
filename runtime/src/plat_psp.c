@@ -1,6 +1,7 @@
 /* PSP platform: 480x272 8888 framebuffer (double-buffered in VRAM), sceCtrl as one virtual PS4 pad,
  * 44.1 kHz stereo audio thread, saves under ms0:/PSP/SAVEDATA/<SAVE_DIR>. Button map: docs/api/input_audio.md 1.4. */
 #include "plat.h"
+#include "hwprof.h"
 #include "win.h"
 #include "timing.h"
 #include "input.h"
@@ -69,7 +70,11 @@ static int audio_thread(SceSize args, void *argp)
     static int16_t buf[2][AUD_SAMPLES * 2] __attribute__((aligned(64)));
     int k = 0;
     while (g_audrun) {
+        uint64_t m0 = sceKernelGetSystemTimeWide();
+        g_prof_mix = 1;
         audio_mix(buf[k], AUD_SAMPLES);
+        g_prof_mix = 0;
+        { extern unsigned g_amix_us; g_amix_us += (unsigned)(sceKernelGetSystemTimeWide() - m0); }
         sceAudioOutputPannedBlocking(g_audch, PSP_AUDIO_VOLUME_MAX, PSP_AUDIO_VOLUME_MAX, buf[k]);
         k ^= 1;
     }
@@ -111,7 +116,7 @@ void plat_shutdown(void)
 }
 
 uint32_t plat_ticks(void) { plat_init(); return (uint32_t)(sceKernelGetSystemTimeWide() / 1000); }
-void plat_delay(uint32_t ms) { sceKernelDelayThreadCB(ms * 1000); }
+void plat_delay(uint32_t ms) { g_prof_wait++; sceKernelDelayThreadCB(ms * 1000); g_prof_wait--; }
 
 /* ---- video: the GE draws the 8-bit 2x screen buffer as a CLUT texture (no CPU colour conversion) ----
  * VRAM: two 512x272 8888 colour buffers. Frames are swapped at the next vblank without waiting for it. */
@@ -327,13 +332,19 @@ static void gpu_open(void)
     g_open = 1; g_mode = 0; g_clut_ok = 0; g_tptr = NULL; g_nq = 0;
     g_listgen++;
 }
+static unsigned g_gwaits, g_gwait_us;   /* --perf: CPU waits for the GE (the emulator does not time the GE) */
+void plat_gpu_stats(unsigned *waits, unsigned *us) { *waits = g_gwaits; *us = g_gwait_us; g_gwaits = g_gwait_us = 0; }
 static void gpu_sync(void)
 {
     if (!g_open) return;
     gpu_batch_flush();
     if (!g_open) { g_rot_used = 0; return; }
     sceGuFinish();
+    uint64_t t0 = sceKernelGetSystemTimeWide();
+    g_prof_wait++;
     sceGuSync(0, 0);
+    g_prof_wait--;
+    g_gwaits++; g_gwait_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
     g_open = 0;
     g_rot_used = 0;
 }
@@ -678,12 +689,30 @@ static void nub(unsigned char v, float *neg, float *pos)
 /* Select alone (tap) = info (back + touchpad, one frame on release); Select held + L/R = L1/R1 (wands/souls,
    pages), Select held + Square = L3 (danger display) */
 static int g_sel_used, g_sel_prev;
+/* souls on a tap of L (psp.lua says when the soul menu can open: g_soulkey_ok, via psp_soulkey()).
+   L stays "unsafe" (hold): it turns on at once when nothing could open (no souls, a menu...), else after
+   SOUL_TAP_US held or as soon as another button goes down with it. A tap (released earlier, alone) toggles the
+   menu: R1 ("rightPage", the game's hold-to-pick) is held for the game until X (pick) is released, O, L again,
+   or the menu can no longer be open. */
+int g_soulkey_ok;
+#define SOUL_TAP_US 250000
 void plat_poll(void)
 {
     plat_init();
     SceCtrlData c;
     sceCtrlPeekBufferPositive(&c, 1);
     unsigned b = c.Buttons;
+    {   /* --press psp_NAME = a raw PSP button (goes through the mapping below, unlike the game names) */
+        static const struct { const char *n; unsigned m; } rm[] = {
+            {"psp_l", PSP_CTRL_LTRIGGER}, {"psp_r", PSP_CTRL_RTRIGGER}, {"psp_cross", PSP_CTRL_CROSS},
+            {"psp_circle", PSP_CTRL_CIRCLE}, {"psp_square", PSP_CTRL_SQUARE}, {"psp_triangle", PSP_CTRL_TRIANGLE},
+            {"psp_select", PSP_CTRL_SELECT}, {"psp_up", PSP_CTRL_UP}, {"psp_down", PSP_CTRL_DOWN},
+            {"psp_left", PSP_CTRL_LEFT}, {"psp_right", PSP_CTRL_RIGHT}, {NULL, 0}};
+        for (int i = 0; i < g_npress; i++) {
+            if (g_pollf < g_press[i].frame || g_pollf >= g_press[i].frame + g_press[i].len) continue;
+            for (int k = 0; rm[k].n; k++) if (!strcmp(rm[k].n, g_press[i].what)) b |= rm[k].m;
+        }
+    }
     PadState *p = &g_in.pad;
     memset(p->btn, 0, sizeof p->btn);
     memset(p->axis, 0, sizeof p->axis);
@@ -715,8 +744,27 @@ void plat_poll(void)
     if (sel && sq && !prev_sq) { lat_sq = 1; g_sel_used = 1; }
     prev_sq = sq;
     if (lat_sq) { p->btn[PB_X] = 0; p->btn[PB_LSTICKB] = 1; }
-    if (lat_l) p->btn[PB_LSHOULDER] = 1; else p->axis[PA_LTRIG] = lt ? 1.0f : 0.0f;
-    if (lat_r) p->btn[PB_RSHOULDER] = 1; else p->axis[PA_RTRIG] = rt ? 1.0f : 0.0f;
+    /* L alone: unsafe (hold) or the soul menu (tap) */
+    static int l_on, l_unsafe, soul_open, soul_x;
+    static uint64_t l_t0;
+    unsigned others = b & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE | PSP_CTRL_TRIANGLE | PSP_CTRL_RTRIGGER |
+                           PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_RIGHT | PSP_CTRL_START);
+    int lfree = lt && !lat_l;
+    if (lfree && !l_on) { l_on = 1; l_unsafe = !g_soulkey_ok || others; l_t0 = sceKernelGetSystemTimeWide(); }
+    if (lfree && !l_unsafe && (others || sceKernelGetSystemTimeWide() - l_t0 >= SOUL_TAP_US)) l_unsafe = 1;
+    if (!lt && l_on) {
+        l_on = 0;
+        if (!l_unsafe && g_soulkey_ok) { soul_open = !soul_open; soul_x = 0; }
+    }
+    if (soul_open) {
+        if (!g_soulkey_ok || p->btn[PB_B]) soul_open = 0;
+        else if (p->btn[PB_A]) soul_x = 1;
+        else if (soul_x) soul_open = 0;     /* X released: the pick is made, let R1 go as the game expects */
+        if (p->btn[PB_B] && !soul_open) p->btn[PB_B] = 0;   /* O only closes the menu */
+    }
+    if (lat_l) p->btn[PB_LSHOULDER] = 1; else p->axis[PA_LTRIG] = (lfree && l_unsafe) ? 1.0f : 0.0f;
+    if (lat_r || soul_open) p->btn[PB_RSHOULDER] = 1;
+    if (!lat_r) p->axis[PA_RTRIG] = rt ? 1.0f : 0.0f;
     if (!sel) {
         if (g_sel_prev && !g_sel_used) p->btn[PB_BACK] = p->btn[PB_TOUCHPAD] = 1;
         g_sel_used = 0;

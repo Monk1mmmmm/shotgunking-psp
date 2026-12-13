@@ -15,6 +15,14 @@ export PSPDEV=$HOME/pspdev
 export PATH=$PSPDEV/bin:$PATH
 ```
 
+## Easiest: the browser converter
+Open the [converter page](https://monk1mmmmm.github.io/shotgunking-psp/) in a desktop browser, pick your game
+folder and press Convert. It takes about 15 s and gives `SHOTGUNKING.zip`: unzip it to the root of the memory
+stick. The zip has the game (`EBOOT.PBP`, with the XMB icon, background and title music), the converted data and
+your language files. Everything runs in the browser tab; nothing is uploaded. See [web/README.md](web/README.md).
+
+The steps below build everything yourself instead.
+
 ## 1. Game files
 Copy these from the Steam install into `game/`:
 ```

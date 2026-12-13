@@ -26,10 +26,29 @@ void audio_lock(void) { pthread_mutex_lock(&g_mx); }
 void audio_unlock(void) { pthread_mutex_unlock(&g_mx); }
 #else
 #include <pspthreadman.h>
+#include <psprtc.h>
+#include <pspkernel.h>
 static SceLwMutexWorkarea g_mx;
 static void lock_init(void) { sceKernelCreateLwMutex(&g_mx, "audio", PSP_LW_MUTEX_ATTR_RECURSIVE, 0, NULL); }
-void audio_lock(void) { sceKernelLockLwMutex(&g_mx, 1, NULL); }
+/* --perf: time the game thread waits for the mixer's lock (the mixer holds it while it decodes music) */
+unsigned g_alock_waits, g_alock_us, g_amix_us;
+void audio_lock(void)
+{
+    if (sceKernelTryLockLwMutex(&g_mx, 1) == 0) return;
+    uint64_t t0 = sceKernelGetSystemTimeWide();
+    { extern volatile int g_prof_wait; g_prof_wait++; sceKernelLockLwMutex(&g_mx, 1, NULL); g_prof_wait--; }
+    g_alock_waits++; g_alock_us += (unsigned)(sceKernelGetSystemTimeWide() - t0);
+}
 void audio_unlock(void) { sceKernelUnlockLwMutex(&g_mx, 1); }
+#endif
+
+unsigned g_amix_streams;   /* --perf (PSP log) */
+unsigned g_adec_us, g_aopen_us, g_aopens, g_amax_ch;   /* --perf: Vorbis decode / open time, opens, most channels */
+#ifdef __PSP__
+#include <psprtc.h>
+static uint64_t a_us(void) { return sceKernelGetSystemTimeWide(); }
+#else
+static uint64_t a_us(void) { return 0; }
 #endif
 
 /* ---------- streaming voice ---------- */
@@ -61,13 +80,52 @@ static Sample *g_smp[MAX_SAMPLES];
 
 static uint32_t now_ms(void) { return (uint32_t)(g_clock * 1000 / (uint64_t)g_rate); }
 
+/* Opening a track rebuilds its Vorbis codebooks: ~0.4 ms on a PC, ~65 ms in PPSSPP and more on a PSP, on the game
+   thread with the audio lock held (a hitch at every music change). Closed decoders are kept (a few, ~200 KB each)
+   and rewound when their track plays again. Callers hold the audio lock. */
+#define DEC_CACHE 4
+static struct { Sample *s; stb_vorbis *v; uint32_t used; } g_dec[DEC_CACHE];
+static uint32_t g_dec_clock;
+static void dec_put(Sample *s, stb_vorbis *v)
+{
+    int k = 0;
+    for (int i = 0; i < DEC_CACHE; i++) {
+        if (!g_dec[i].v) { k = i; break; }
+        if (g_dec[i].used < g_dec[k].used) k = i;
+    }
+    if (g_dec[k].v) stb_vorbis_close(g_dec[k].v);   /* least recently used: closes its FILE* too */
+    g_dec[k].s = s; g_dec[k].v = v; g_dec[k].used = ++g_dec_clock;
+}
+static stb_vorbis *dec_take(Sample *s)
+{
+    for (int i = 0; i < DEC_CACHE; i++)
+        if (g_dec[i].v && g_dec[i].s == s) {
+            stb_vorbis *v = g_dec[i].v;
+            g_dec[i].v = NULL; g_dec[i].s = NULL;
+            if (stb_vorbis_seek_start(v)) return v;
+            stb_vorbis_close(v);
+            return NULL;
+        }
+    return NULL;
+}
+
 static void voice_close(Voice *v)
 {
-    if (v->v) stb_vorbis_close(v->v);   /* closes the FILE* of a streamed track too */
+    if (v->v) {
+        if (v->s && (v->s->ogg || v->s->oggpath)) dec_put(v->s, v->v);
+        else stb_vorbis_close(v->v);   /* closes the FILE* of a streamed track too */
+    }
     v->v = NULL; v->s = NULL; v->pos = 0; v->bstart = v->bn = 0;
 }
 
+static void voice_open_(Voice *v, Sample *s, uint32_t frame);
 static void voice_open(Voice *v, Sample *s, uint32_t frame)
+{
+    uint64_t t0 = a_us();
+    voice_open_(v, s, frame);
+    if (s && (s->ogg || s->oggpath)) { g_aopen_us += (unsigned)(a_us() - t0); g_aopens++; }
+}
+static void voice_open_(Voice *v, Sample *s, uint32_t frame)
 {
     voice_close(v);
     v->s = s;
@@ -75,6 +133,11 @@ static void voice_open(Voice *v, Sample *s, uint32_t frame)
     if (s && s->adpcm) { v->bstart = 0; v->bn = 0; return; }
     if (s && (s->ogg || s->oggpath)) {
         int err = 0;
+        if ((v->v = dec_take(s))) {
+            if (frame) stb_vorbis_seek(v->v, frame);
+            v->bstart = frame; v->bn = 0;
+            return;
+        }
         if (s->oggpath) {
             uint32_t len = 0;
             FILE *f = s->oggpak ? vfs_open_section(s->oggpath, &len, NULL, NULL) : fopen(s->oggpath, "rb");
@@ -146,7 +209,9 @@ static int voice_frame(Voice *v, uint32_t idx, int *l, int *r)
     if (idx < v->bstart) { stb_vorbis_seek(v->v, idx); v->bstart = idx; v->bn = 0; }
     while (idx >= v->bstart + v->bn) {
         v->bstart += v->bn;
+        uint64_t t0 = a_us();
         int got = stb_vorbis_get_samples_short_interleaved(v->v, 2, v->buf, SBUF * 2);
+        g_adec_us += (unsigned)(a_us() - t0);
         v->bn = (uint32_t)(got > 0 ? got : 0);
         if (!v->bn) return 0;
     }
@@ -202,13 +267,85 @@ void audio_mix(int16_t *out, int n)
         Chan *c = &g_ch[ci];
         if (!c->speed || (!c->cur.s && !c->inc.s && !c->xlen)) continue;
         int g = g_gvol[c->is_music ? 1 : 0];
+        /* crossfade clock: ms = (g_clock + i) * 1000 / g_rate, stepped per sample (no 64-bit division per sample:
+           a library call on the PSP's 32-bit CPU) with the same values */
+        uint64_t xn = g_clock * 1000;
+        uint32_t xq = (uint32_t)(xn / (uint64_t)g_rate), xr = (uint32_t)(xn % (uint64_t)g_rate);
+        /* fast path for frames that are ready (ADPCM block or Vorbis buffer decoded, PCM): the same values as
+           voice_step, without the call, the 64-bit multiply per frame and the per-frame branches on vol / pan */
+        Sample *fs = NULL; uint64_t finc = 0;
+        int vfull = c->vol == 128, cv = c->vol, pan = c->pan;
         for (int i = 0; i < n; i++) {
             int l, r;
+            if (c->xlen) {
+                if (i) { xr += 1000; while (xr >= (uint32_t)g_rate) { xr -= (uint32_t)g_rate; xq++; } }
+            } else if (c->cur.s) {
+                /* a run of frames that are ready: one tight loop per channel and buffer */
+                Voice *v = &c->cur;
+                Sample *s = v->s;
+                int sv = s->vol;
+                if (s != fs) { fs = s; finc = (uint64_t)s->step * c->speed; }
+                uint64_t pos = v->pos;
+#define MIXF(L_, R_) do { int l_ = (L_), r_ = (R_); \
+                    if (vfull) { l_ = l_ * g >> 7; r_ = r_ * g >> 7; } \
+                    else { l_ = l_ * cv * g >> 14; r_ = r_ * cv * g >> 14; } \
+                    if (pan < 0) r_ = r_ * (pan + 127) / 128; \
+                    else if (pan > 0) l_ = l_ * (127 - pan) / 128; \
+                    acc[i * 2] += l_; acc[i * 2 + 1] += r_; } while (0)
+                if (s->ogg || s->oggpath) {          /* music: frames already decoded */
+                    if (v->v) {
+                        uint32_t lo = v->bstart, hi = v->bstart + v->bn;
+                        if (hi > s->frames) hi = s->frames;
+                        const int16_t *bf = v->buf;
+                        for (; i < n; i++) {
+                            uint32_t idx = (uint32_t)(pos >> 32);
+                            if (idx < lo || idx >= hi) break;
+                            uint32_t o = (idx - lo) * 2;
+                            MIXF(bf[o] * sv >> 7, bf[o + 1] * sv >> 7);
+                            pos += finc;
+                        }
+                    }
+                } else if (s->adpcm) {               /* the decoded ADPCM block */
+                    uint32_t lo = v->bstart, hi = v->bstart + v->bn;
+                    if (hi > s->frames) hi = s->frames;
+                    const int16_t *bf = v->buf;
+                    for (; i < n; i++) {
+                        uint32_t idx = (uint32_t)(pos >> 32);
+                        if (idx < lo || idx >= hi) break;
+                        int x = bf[idx - lo] * sv >> 7;
+                        MIXF(x, x);
+                        pos += finc;
+                    }
+                } else if (s->pcm) {
+                    const int16_t *pc = s->pcm;
+                    uint32_t hi = s->frames;
+                    if (s->chans == 1) {
+                        for (; i < n; i++) {
+                            uint32_t idx = (uint32_t)(pos >> 32);
+                            if (idx >= hi) break;
+                            int x = pc[idx] * sv >> 7;
+                            MIXF(x, x);
+                            pos += finc;
+                        }
+                    } else {
+                        for (; i < n; i++) {
+                            uint32_t idx = (uint32_t)(pos >> 32);
+                            if (idx >= hi) break;
+                            MIXF(pc[idx * 2] * sv >> 7, pc[idx * 2 + 1] * sv >> 7);
+                            pos += finc;
+                        }
+                    }
+                }
+#undef MIXF
+                v->pos = pos;
+                if (i >= n) break;
+                /* frame i needs a decode, a loop or the end: the general path below */
+            }
             if (c->xlen) {
                 int ol, or_, nl, nr;
                 voice_step(c, &c->cur, 0, &ol, &or_);
                 voice_step(c, &c->inc, 1, &nl, &nr);
-                uint32_t t = (uint32_t)((g_clock + (uint64_t)i) * 1000 / (uint64_t)g_rate) - c->xstart;
+                uint32_t t = xq - c->xstart;
                 if (t >= c->xlen) {
                     voice_close(&c->cur);
                     c->cur = c->inc;               /* move incoming (decoder too) */
@@ -216,20 +353,34 @@ void audio_mix(int16_t *out, int n)
                     c->xlen = 0;
                     l = nl; r = nr;
                 } else {
-                    l = ol + (int)((int64_t)(nl - ol) * t / c->xlen);
-                    r = or_ + (int)((int64_t)(nr - or_) * t / c->xlen);
+                    if (c->xlen <= 8192) {   /* |n - o| < 2^17, t < 2^13: the product fits 31 bits */
+                        l = ol + (nl - ol) * (int)t / (int)c->xlen;
+                        r = or_ + (nr - or_) * (int)t / (int)c->xlen;
+                    } else {
+                        l = ol + (int)((int64_t)(nl - ol) * t / c->xlen);
+                        r = or_ + (int)((int64_t)(nr - or_) * t / c->xlen);
+                    }
                 }
             } else if (!voice_step(c, &c->cur, 1, &l, &r)) {
                 if (!c->cur.s) break;   /* ended and nothing follows */
                 continue;
             }
-            if (c->vol == 128) { l = l * g >> 7; r = r * g >> 7; }
-            else { l = l * c->vol * g >> 14; r = r * c->vol * g >> 14; }
-            if (c->pan < 0) r = r * (c->pan + 127) / 128;
-            else if (c->pan > 0) l = l * (127 - c->pan) / 128;
+            if (vfull) { l = l * g >> 7; r = r * g >> 7; }
+            else { l = l * cv * g >> 14; r = r * cv * g >> 14; }
+            if (pan < 0) r = r * (pan + 127) / 128;
+            else if (pan > 0) l = l * (127 - pan) / 128;
             acc[i * 2] += l; acc[i * 2 + 1] += r;
         }
         if (!c->cur.s && !c->inc.s && !c->xlen && c->is_music && !c->loop && !c->queued) c->is_music = 0;
+    }
+    {   /* --perf: most Vorbis streams decoded at once since the last report */
+        unsigned ns = 0, nc = 0;
+        for (int ci = 0; ci < AUD_CHANNELS; ci++) {
+            ns += (g_ch[ci].cur.v != NULL) + (g_ch[ci].inc.v != NULL);
+            nc += g_ch[ci].cur.s != NULL || g_ch[ci].inc.s != NULL;
+        }
+        if (ns > g_amix_streams) g_amix_streams = ns;
+        if (nc > g_amax_ch) g_amax_ch = nc;
     }
     g_clock += (uint64_t)n;
     audio_unlock();
@@ -319,7 +470,12 @@ static void stop_users(Sample *s)
     }
 }
 
-static void sample_free(Sample *s) { free(s->pcm); free(s->ogg); free(s->oggpath); free(s->adpcm); free(s); }
+static void sample_free(Sample *s)
+{
+    for (int i = 0; i < DEC_CACHE; i++)   /* a kept decoder of this sample reads its data: drop it first */
+        if (g_dec[i].v && g_dec[i].s == s) { stb_vorbis_close(g_dec[i].v); g_dec[i].v = NULL; g_dec[i].s = NULL; }
+    free(s->pcm); free(s->ogg); free(s->oggpath); free(s->adpcm); free(s);
+}
 
 int audio_delete(int music, const char *name)
 {

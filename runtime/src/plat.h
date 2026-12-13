@@ -11,6 +11,7 @@ void plat_headless_mouse(const char *spec);
 void plat_headless_press(const char *spec);
 void plat_poll(void);
 void plat_gpu(int on);
+void plat_gpu_stats(unsigned *waits, unsigned *us);   /* GE waits (and time in them) since the last call */
 void plat_shots(const char *spec);   /* PSP test: dump frames' indices */         /* PSP: GE renderer on/off (--nogpu) */
 void plat_loading(int on);    /* boot loading animation until the first present (PSP; no-op elsewhere) */
 void plat_loading_tick(void);

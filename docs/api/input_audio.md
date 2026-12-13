@@ -219,11 +219,12 @@ report mouse or keyboard activity (otherwise the game flips into MOUSE mode).
 | Square | `c:x` | special |
 | Triangle | `c:y` | reload |
 | R | `c:rtrigger` (value 1.0) | shoot |
-| L | `c:ltrigger` (value 1.0) | unsafe (hold) |
+| L (held 0.25 s, or with any other button) | `c:ltrigger` (value 1.0) | unsafe (hold) |
+| L (tap: released within 0.25 s, nothing else pressed; only when the soul menu can open, else L is unsafe at once) | `c:rshoulder` held until X is released, O, another L tap, or the menu can no longer open (O is swallowed) | rightPage: soul menu as a toggle |
 | Start | `c:start` | pause |
 | Select (tap, released without L/R) | `c:back` + `c:touchpad` pulse for 1 frame on release | info |
 | Select + L (held) | `c:lshoulder` (suppress ltrigger) | leftPage (wands, bonus cards) |
-| Select + R (held) | `c:rshoulder` (suppress rtrigger) | rightPage (souls, malus cards) |
+| Select + R (held) | `c:rshoulder` (suppress rtrigger) | rightPage (souls too, malus cards) |
 | D-pad | `c:dpad:*` | leftStick X/Y (move cursor, menus) |
 | Analog nub | `c:rstick:*` (deadzone ~0.25, rescaled 0..1) | aim (right stick) |
 
@@ -234,6 +235,9 @@ shoot and unsafe are the in-game actions. Page actions are less frequent, so the
 runtime must hold back the `info` press until Select is released without L/R; `info` only uses `btnp`, so a
 1-frame pulse is enough. Alternative if Select-chording feels bad: Select = modifier only, and
 info = Select+Triangle (GUESS UX).
+Souls moved to a tap of L because Select+R held while pressing X was too awkward (user report on the E1000).
+Rule for later mappings: Start/Select chords only for rare actions; prefer L/R taps or L/R combos. psp.lua
+tells the platform when the menu can open (`psp_soulkey`) and shows the souls prompt as "L".
 Unreachable or needless on PSP: lstickb/rstickb (console/DEV only), mouse, keyboard debug keys,
 rumble, `catchtxt` cheats.
 
