@@ -94,7 +94,11 @@ Build and run (game files are the user's own, in `game/`: data.sgr, shotgun_king
 - Speed (PPSSPP, board idle, shipped mode): update 6.8 ms, draw 20.9 ms; logic 60 Hz, ~20 fps drawn (frameskip 2).
   Menus (640x360): draw 10-25 ms. Heap ~15-17 MB of ~52 MB.
 - Test hooks: `args.txt` next to EBOOT.PBP adds arguments (`--press "f:btn:len,..."`, `--perf`, `--apitime`,
-  `--luaprof N --frames M`). Headless: `sugar_headless --psp --pad --press ... --dump DIR --every N`;
+  `--luaprof N --frames M`).
+- CPU clock (2026-12-13, untested on real hardware): plat_init reads scePowerGetCpuClockFrequencyInt() before the
+  audio thread starts and raises the clock to 333/333/166 only when it is lower (was: always set 333). args.txt
+  `clock=keep` skips it, `clock=222|266|300|333` forces that value (bus = CPU/2). `[clock]` log lines give the
+  clock before/after the call, and --perf reports log it again if it changes later (e.g. a plugin resets it). Headless: `sugar_headless --psp --pad --press ... --dump DIR --every N`;
   `--patch file.lua` for debug patches (e.g. START_LVL=5, call mode.on_empty() to reach a level-up).
 - Next: try on a real PSP (timing in PPSSPP is optimistic); board draw (64 Lua square draws) is the main cost;
   codex detail panel sits far from the cursor (nub to see it); charnier hub/shop and endings not yet checked

@@ -43,6 +43,12 @@ Copy `build/psp_game/PSP` to the memory stick root (or open
 Debug hooks: an `args.txt` next to `EBOOT.PBP` adds arguments (`--perf`, `--apitime`,
 `--press "frame:btn:len,..."`).
 
+CPU clock (**untested on real hardware**): at startup the game reads the CPU clock and raises it to
+333/333/166 MHz only if it is lower; a clock that your CFW or a plugin set higher is never lowered. To change this,
+put one of these in `args.txt`: `clock=keep` leaves the clock alone, `clock=222`, `clock=266`, `clock=300` or
+`clock=333` sets that CPU clock (bus = half of it). Add `--log log.txt` to `args.txt` to see `[clock]` lines with the
+clock before and after, which shows whether ARK's own clock setting overrides the game's.
+
 ## 3. Desktop build (fast iteration)
 ```
 cmake -B build/pc runtime && cmake --build build/pc -j8

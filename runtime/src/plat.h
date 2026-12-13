@@ -15,5 +15,7 @@ void plat_gpu_stats(unsigned *waits, unsigned *us);   /* GE waits (and time in t
 void plat_shots(const char *spec);   /* PSP test: dump frames' indices */         /* PSP: GE renderer on/off (--nogpu) */
 void plat_loading(int on);    /* boot loading animation until the first present (PSP; no-op elsewhere) */
 void plat_loading_tick(void);
+void plat_psp_clock_opt(const char *v);  /* PSP: args.txt clock=keep|222|266|300|333 (default: raise to 333 if lower) */
+void plat_psp_clock_check(void);         /* PSP: log the CPU clock if it changed since last logged */
 void plat_fatal(const char *msg);  /* show an error to the player (stderr / PSP screen), wait for a key */
 #endif

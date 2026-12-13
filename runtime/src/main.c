@@ -71,7 +71,10 @@ int main(int argc, char **argv)
         size_t n = fread(extra, 1, sizeof extra - 1, af);
         fclose(af);
         extra[n] = 0;
-        for (char *t = strtok(extra, " \t\r\n"); t && argc < 31; t = strtok(NULL, " \t\r\n")) psp_argv[argc++] = t;
+        for (char *t = strtok(extra, " \t\r\n"); t && argc < 31; t = strtok(NULL, " \t\r\n")) {
+            if (!strncmp(t, "clock=", 6)) { plat_psp_clock_opt(t + 6); continue; }   /* clock=keep|222|266|300|333 */
+            psp_argv[argc++] = t;
+        }
     }
     argv = psp_argv;
     log_open(argc, argv);
@@ -197,6 +200,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "[perf] f%d avg ms: update %.1f draw %.1f present %.1f | drawn %d/%d | worst %u (update %u) | lua %d KB\n",
                     f + 1, pu / (double)(f + 1 - last_rep), pd / (double)(ndraw ? ndraw : 1), pp / (double)(ndraw ? ndraw : 1), ndraw, f + 1 - last_rep,
                     (unsigned)pmax, (unsigned)umax, lua_gc(G_L, LUA_GCCOUNT, 0));
+#ifdef __PSP__
+            plat_psp_clock_check();
+#endif
             if (g_logging) {
                 unsigned gw, gus;
                 plat_gpu_stats(&gw, &gus);
