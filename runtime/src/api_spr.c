@@ -7,7 +7,14 @@
 #include <string.h>
 
 static double N(lua_State *L, int i) { return lua_tonumber(L, i); }
-static int F(lua_State *L, int i) { return (int)floor(N(L, i)); }
+/* floor to int without the double round trip (on the PSP a float -> double -> floor -> int is three soft-float
+   library calls per coordinate); the same result for every value in int range */
+static int F(lua_State *L, int i)
+{
+    lua_Number n = lua_tonumber(L, i);
+    int r = (int)n;
+    return (lua_Number)r > n ? r - 1 : r;
+}
 static int T(lua_State *L, int i) { return (int)N(L, i); }
 
 /* ---------- surfaces ---------- */
@@ -152,6 +159,44 @@ static int l_sget(lua_State *L)
     return 1;
 }
 
+/* psp_shpr(px,py,pw,ph,x,y,inc): the game's shpr (piece shadows: darken the screen under a sheet mask) --
+   for dx=0,pw-1 do for dy=0,ph-1 do if sget(px+dx,py+dy)>0 then pset(x+dx,y+dy,bright(pget(x+dx,y+dy),inc)) end
+   end end, with bright(k,n) = sget(16+k,mid(1,4+n,8)). Same calls in the same order (pset's colour argument
+   sets the draw colour, as there). Returns false without drawing while the HUD is being recorded (psp.lua then
+   runs the Lua, whose pset calls are recorded). */
+static int sheet_px(lua_Number fx, lua_Number fy)
+{
+    Surface *s = ST->sheet;
+    int ix = (int)fx, iy = (int)fy;
+    if ((lua_Number)ix > fx) ix--;
+    if ((lua_Number)iy > fy) iy--;
+    unsigned x = (unsigned)ix, y = (unsigned)iy;
+    return (s && x < (unsigned)s->w && y < (unsigned)s->h) ? s->px[y * s->w + x] : 0;
+}
+static int l_psp_shpr(lua_State *L)
+{
+    if (host_rec_active()) { lua_pushboolean(L, 0); return 1; }
+    lua_Number px = lua_tonumber(L, 1), py = lua_tonumber(L, 2), pw = lua_tonumber(L, 3), ph = lua_tonumber(L, 4);
+    lua_Number x = lua_tonumber(L, 5), y = lua_tonumber(L, 6);
+    lua_Number inc = lua_toboolean(L, 7) ? lua_tonumber(L, 7) : -1;
+    lua_Number m = 4 + inc;                       /* mid(1, 4+n, 8) */
+    m = m < 1 ? 1 : (m > 8 ? 8 : m);
+    for (lua_Number dx = 0; dx <= pw - 1; dx++)
+        for (lua_Number dy = 0; dy <= ph - 1; dy++) {
+            if (sheet_px(px + dx, py + dy) > 0) {
+                lua_Number qx = x + dx, qy = y + dy;
+                int ix = (int)qx, iy = (int)qy;
+                if ((lua_Number)ix > qx) ix--;
+                if ((lua_Number)iy > qy) iy--;
+                int k = gfx_pget(ix, iy);
+                gfx_set_color(sheet_px(16 + (lua_Number)k, m) & 0xffff);
+                gfx_pset(ix, iy);
+            }
+        }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 static int l_sset(lua_State *L)
 {
     Surface *s = ST->sheet;
@@ -234,7 +279,7 @@ void api_spr_register(lua_State *L)
     static const luaL_Reg fns[] = {
         {"newsrf", l_newsrf}, {"delsrf", l_delsrf}, {"target", l_target}, {"srfname", l_srfname},
         {"srfsize", l_srfsize}, {"spritesheet", l_spritesheet}, {"sprgrid", l_sprgrid}, {"spr", l_spr},
-        {"sspr", l_sspr}, {"aspr", l_aspr}, {"asspr", l_asspr}, {"sget", l_sget}, {"sset", l_sset},
+        {"sspr", l_sspr}, {"aspr", l_aspr}, {"asspr", l_asspr}, {"sget", l_sget}, {"psp_shpr", l_psp_shpr}, {"sset", l_sset},
         {"newwin", l_newwin}, {"winspec", l_winspec}, {"flip", l_flip}, {"shdrf", l_shdrf},
         {"shader", l_nop}, {"srfshot", l_nop},
         {NULL, NULL}};

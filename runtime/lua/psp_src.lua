@@ -318,4 +318,39 @@ return {
   { file = "code.lua",
     old = '\tlocal a={}\n\tfor i=0,15 do add(a,{}) end\n\tfor e in all(ents) do \n\t\tadd(a[e.dp+1],e) \n\tend\t\n',
     new = '\tlocal a=psp_buckets(ents)\n' },
+  -- level start (~2.5 s in the emulator): each add_card rebuilds the stack, and build_stack runs setup_piece on
+  -- every piece, each walking every field of every card (cards are entities: ~40 fields) through parse_effect.
+  -- The cards do not change during that loop: psp_setup_cache (psp.lua) parses them once, keeping only the fields
+  -- that name a piece (is_valid_target is false for the rest), in the same pairs order with the same values.
+  { file = "code.lua",
+    old = '\tlocal a=clone(bads or {})\n\tadd(a,hero)\n\tfor b in all(a) do\n\t\tsetup_piece(b)\n\t\tif FRAGILE then b.hp=1 end\n\tend\n',
+    new = '\tlocal a=clone(bads or {})\n\tadd(a,hero)\n\tpsp_spc=psp_setup_cache()\n\tfor b in all(a) do\n\t\tsetup_piece(b)\n\t\tif FRAGILE then b.hp=1 end\n\tend\n\tpsp_spc=nil\n' },
+  { file = "code.lua",
+    old = '\t-- ALL BONUS\n\tfor ca in all(get_all_cards()) do\n',
+    new = '\t-- ALL BONUS\n\tif psp_spc then local c=psp_spc for i=1,#c,3 do if is_valid_target(e,c[i+1]) then adb(e,c[i],c[i+2]) end end end\n'
+       .. '\tfor ca in all(psp_spc and PSP_NONE or get_all_cards()) do\n' },
+  -- ... and pick() asks is_card_available for every card of the pool, which compiles the needs of every card in
+  -- play each time: the same table for the whole pick (psp.lua wraps pick to open and close psp_icn)
+  { file = "code.lua",
+    old = 'function is_card_available(ca,others)\n\tothers=others or {}\n',
+    new = 'function is_card_available(ca,others)\n\tlocal psp_o=others or PSP_NONE\n\tothers=others or {}\n' },
+  { file = "code.lua",
+    old = '\n\tcompile_needs(get_all_cards(true))\n\tcompile_needs(others)\n',
+    new = '\n\tif psp_icn and psp_icn.o==psp_o then all_needs=psp_icn.n else\n'
+       .. '\tcompile_needs(get_all_cards(true))\n\tcompile_needs(others)\n'
+       .. '\tif psp_icn then psp_icn.o,psp_icn.n=psp_o,all_needs end end\n' },
+  -- ... and walks every field of every pool card through parse_effect, acting only where targets.need is set (a
+  -- "need" token in the key; targets.no is never set by parse_effect): psp_need_fields lists the fields whose key
+  -- contains "need" (api_port.c), in pairs order
+  { file = "code.lua",
+    old = '\t-- NEEDS + NO\t\n\tfor k,v in pairs(ca) do\n\t\tlocal kk=k\n',
+    new = '\t-- NEEDS + NO\t\n\tlocal psp_nf=psp_need_fields(ca)\n\tfor psp_i=1,#psp_nf,2 do local k,v=psp_nf[psp_i],psp_nf[psp_i+1]\n\t\tlocal kk=k\n' },
+  -- score_grid's loop over the grid's pieces (get_range per enemy, danger paint, cover, seek...): natively, in the
+  -- same order with the same arithmetic (api_port.c psp_sg_pieces); the Lua loop runs when it declines (ward)
+  { file = "code/grid.lua",
+    old = '\tlocal hsq=get_hero_sq()\n\tlocal hsd=pside(hsq)\n\n\tfor p,sq in pairs(grid.pos) do\n',
+    new = '\tlocal hsq=get_hero_sq()\n\tlocal hsd=pside(hsq)\n\n\tif not psp_sg_pieces(grid,from,hsq,hsd) then\n\tfor p,sq in pairs(grid.pos) do\n' },
+  { file = "code/grid.lua",
+    old = '\t\t::continue::\n\n\tend\n',
+    new = '\t\t::continue::\n\n\tend\n\tend\n' },
 }

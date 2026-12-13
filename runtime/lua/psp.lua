@@ -30,6 +30,29 @@ function psp_ksort(a, f)
   end
 end
 
+PSP_NONE = {}   -- an empty list (read only) / a key for "no argument" (psp_src.lua patches)
+
+-- build_stack's setup_piece loop (psp_src.lua): every card field that names a piece, parsed once per stack build:
+-- flat list of parsed key, targets, value, in get_all_cards() order and each card's pairs order
+function psp_setup_cache()
+  local c, n = {}, 0
+  for ca in all(get_all_cards()) do
+    for k, v in pairs(ca) do
+      local k2, tg = parse_effect(k)
+      if tg[1] and not tg.choose then c[n + 1], c[n + 2], c[n + 3], n = k2, tg, v, n + 3 end
+    end
+  end
+  return c
+end
+-- pick(): one needs table for all of its is_card_available calls (psp_src.lua)
+local _pick = pick
+function pick(cons, with)
+  psp_icn = {}
+  local r = _pick(cons, with)
+  psp_icn = nil
+  return r
+end
+
 local function psp_set_view(w, h)
   if MCW == w and MCH == h then return end
   MCW, MCH = w, h
@@ -417,6 +440,24 @@ do
       return _pal_rst()
     end
     psp_fast_palrst(pal_rst, npal, npalt, nsfillp)   -- dre() skips the call when it would do just this
+  end
+end
+-- sfillp_rst() (six sfillp calls, after each piece's draw) and shpr() (piece shadows: a sget, pget, bright and pset
+-- per pixel of the mask, ~30 pixels a piece) in one native call each, while the engine functions they call are
+-- the engine's; shpr runs the Lua while the HUD is being recorded (psp_shpr returns false)
+do
+  local _sfillp_rst, _shpr, nsfillp, nsget, npget, npset, nbright = sfillp_rst, shpr, sfillp, sget, pget, pset, bright
+  if psp_sfillp_rst and _sfillp_rst then
+    function sfillp_rst()
+      if sfillp == nsfillp then return psp_sfillp_rst() end
+      return _sfillp_rst()
+    end
+  end
+  if psp_shpr and _shpr then
+    function shpr(px, py, pw, ph, x, y, inc)
+      if sget == nsget and pget == npget and pset == npset and bright == nbright and psp_shpr(px, py, pw, ph, x, y, inc) then return end
+      return _shpr(px, py, pw, ph, x, y, inc)
+    end
   end
 end
 

@@ -862,6 +862,259 @@ static int l_psp_get_range(lua_State *L)
 }
 
 
+/* ---- psp_sg_pieces(grid, from, hsq, hsd): score_grid's loop over the pieces of a candidate grid, natively ----
+   Same steps, same order (pairs order of grid.pos), same arithmetic as code/grid.lua; get_piece_targets, bres_2
+   and gsq are called as the Lua does; get_range as the patched Lua get_range (psp_get_range, else the game's).
+   Returns false, having changed nothing, when a piece has a ward (the rare branch stays in Lua) or a danger value
+   the Lua would not add. Reads and writes go through lua_gettable / lua_settable, so metamethods act as in Lua. */
+enum { SP_POS = 1, SP_SCORE, SP_DANGER, SP_BAD, SP_TYPE, SP_PROMOTE, SP_PY, SP_PX, SP_SQ, SP_DAN, SP_MOAT, SP_BRIDGE,
+       SP_FLYING, SP_DEEPWATER, SP_FEAR, SP_WDIST, SP_JESTER, SP_JGUARD, SP_GDIST, SP_DGR, SP_DDIST, SP_WAYPOINT,
+       SP_INVESTIGATE, SP_CLOAKED, SP_DISGUISED, SP_DOUBT, SP_WARD, SP_AI, SP_P, SP_HP, SP_X, SP_Y, SP_ATK, SP_PLAN,
+       SP_N };
+static const char *const SP_NAMES[SP_N] = {"", "pos", "score", "danger", "bad", "type", "promote", "py", "px", "sq",
+    "dan", "moat", "bridge", "flying", "deepwater", "fear", "wdist", "jester", "jester_guard", "gdist", "dgr", "ddist",
+    "waypoint", "investigate", "cloaked", "disguised", "doubt_dist", "ward", "ai_lvl", "p", "hp", "x", "y", "atk", "plan"};
+static int sp_ref = LUA_NOREF;
+static TString *sp_k[SP_N];
+/* pushes t[k]: straight from the hash part when that is what gettable would return (the key is there, or the
+   table has no __index), else through lua_gettable */
+static void sp_get(lua_State *L, int t, int k)
+{
+    t = lua_absindex(L, t);
+    const TValue *o = L->ci->func + t;
+    if (ttistable(o)) {
+        Table *h = hvalue(o);
+        const TValue *v = luaH_getstr(h, sp_k[k]);
+        if (!ttisnil(v) || !h->metatable || !fasttm(L, h->metatable, TM_INDEX)) {
+            setobj2s(L, L->top, v);
+            api_incr_top(L);
+            return;
+        }
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, sp_ref);
+    lua_rawgeti(L, -1, k);
+    lua_remove(L, -2);
+    lua_gettable(L, t);
+}
+/* t[k] = value at v; a number over an existing field is stored in place (settable would do the same: no
+   __newindex for a present key, and numbers need no GC barrier) */
+static void sp_set(lua_State *L, int t, int k, int v)
+{
+    t = lua_absindex(L, t); v = lua_absindex(L, v);
+    const TValue *o = L->ci->func + t, *nv = L->ci->func + v;
+    if (ttistable(o) && ttisnumber(nv)) {
+        TValue *slot = (TValue *)luaH_getstr(hvalue(o), sp_k[k]);
+        if (!ttisnil(slot)) { setobj(L, slot, nv); return; }
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, sp_ref);
+    lua_rawgeti(L, -1, k);
+    lua_remove(L, -2);
+    lua_pushvalue(L, v);
+    lua_settable(L, t);
+}
+static int sp_truthy(lua_State *L, int t, int k) { sp_get(L, t, k); int r = lua_toboolean(L, -1); lua_pop(L, 1); return r; }
+static lua_Number sp_arith_num(lua_State *L, int idx, const char *what)   /* a number operand, as Lua arithmetic */
+{
+    int isnum; lua_Number n = lua_tonumberx(L, idx, &isnum);
+    if (!isnum) luaL_error(L, "attempt to perform arithmetic on a %s value (%s)", luaL_typename(L, idx), what);
+    return n;
+}
+static lua_Number sp_mmnum(lua_State *L, int idx) { int isnum; lua_Number n = lua_tonumberx(L, idx, &isnum); return isnum ? n : 0; }
+static int sp_eqnum(lua_State *L, int idx, lua_Number v) { return lua_type(L, idx) == LUA_TNUMBER && lua_tonumber(L, idx) == v; }
+static int l_psp_sg_pieces(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_settop(L, 4);
+    luaL_checkstack(L, 40, "psp_sg_pieces");
+    if (sp_ref == LUA_NOREF) {
+        lua_createtable(L, SP_N, 0);
+        for (int k = 1; k < SP_N; k++) { lua_pushstring(L, SP_NAMES[k]); sp_k[k] = rawtsvalue(L->top - 1); lua_rawseti(L, -2, k); }
+        lua_createtable(L, 0, 2);       /* get_range's pm {atk=1, plan=1}: read only by get_range */
+        lua_pushnumber(L, 1); lua_setfield(L, -2, "atk");
+        lua_pushnumber(L, 1); lua_setfield(L, -2, "plan");
+        lua_rawseti(L, -2, SP_N);
+        sp_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    const int G = 1, FROM = 2, HSQ = 3;
+    lua_Number hsd = luaL_checknumber(L, 4);
+    sp_get(L, G, SP_POS);                                    /* 5 pos */
+    const int POS = 5;
+    if (!lua_istable(L, POS)) { lua_pushboolean(L, 0); return 1; }
+    lua_getglobal(L, "stack");                               /* 6 */
+    lua_getglobal(L, "leader");                              /* 7 */
+    lua_getglobal(L, "hero");                                /* 8 */
+    const int STACK = 6, LEADER = 7, HERO = 8;
+    if (!lua_istable(L, STACK) || !lua_istable(L, HERO)) { lua_pushboolean(L, 0); return 1; }
+    /* checks first: nothing is changed when the Lua must run instead */
+    lua_pushnil(L);
+    while (lua_next(L, POS)) {
+        lua_pop(L, 1);
+        if (!lua_istable(L, -1)) { lua_pop(L, 1); lua_pushboolean(L, 0); return 1; }
+        int bad = sp_truthy(L, -1, SP_WARD);
+        sp_get(L, -1, SP_DANGER);
+        if (!lua_isnil(L, -1) && lua_type(L, -1) != LUA_TNUMBER && lua_toboolean(L, -1)) bad = 1;
+        lua_pop(L, 1);
+        if (bad) { lua_pop(L, 1); lua_pushboolean(L, 0); return 1; }
+    }
+    sp_get(L, STACK, SP_AI);
+    lua_Number ai = lua_toboolean(L, -1) ? sp_arith_num(L, -1, "ai_lvl") : 0;
+    lua_pop(L, 1);
+    int st_moat = sp_truthy(L, STACK, SP_MOAT) && !sp_truthy(L, STACK, SP_BRIDGE);
+    int st_deep = sp_truthy(L, STACK, SP_DEEPWATER), st_jg = sp_truthy(L, STACK, SP_JGUARD);
+    int doubt = sp_truthy(L, HERO, SP_CLOAKED) && sp_truthy(L, HERO, SP_DISGUISED);
+    sp_get(L, G, SP_SCORE);
+    lua_Number score = sp_arith_num(L, -1, "score");
+    lua_pop(L, 1);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, sp_ref); lua_rawgeti(L, -1, SP_N); lua_remove(L, -2);   /* 9 pm */
+    const int PM = 9;
+    lua_pushnil(L);
+    while (lua_next(L, POS)) {
+        int P = lua_gettop(L) - 1, SQ = lua_gettop(L);
+        sp_get(L, P, SP_DANGER);
+        lua_Number pdan = lua_toboolean(L, -1) ? lua_tonumber(L, -1) : 0;
+        lua_pop(L, 1);
+        int pbad = sp_truthy(L, P, SP_BAD);
+        sp_get(L, P, SP_TYPE);                               /* P+2 type */
+        int TY = lua_gettop(L);
+        int is_leader = lua_compare(L, TY, LEADER, LUA_OPEQ);
+        if (!pbad && ai >= 1) {                              /* black piece */
+            if (!sp_eqnum(L, TY, 5)) {
+                lua_getglobal(L, "get_piece_targets");
+                lua_pushvalue(L, P); lua_pushvalue(L, SQ);
+                lua_call(L, 2, 1);
+                int A = lua_gettop(L);
+                if (lua_istable(L, A)) for (int i = 1;; i++) {
+                    lua_rawgeti(L, A, i);
+                    if (lua_isnil(L, -1)) { lua_pop(L, 1); break; }
+                    sp_get(L, -1, SP_DANGER);
+                    lua_Number n = lua_toboolean(L, -1) ? sp_arith_num(L, -1, "danger") : 0;
+                    lua_pop(L, 1);
+                    sp_get(L, -1, SP_TYPE);
+                    if (lua_compare(L, -1, LEADER, LUA_OPEQ)) n = n * 2;
+                    lua_pop(L, 2);
+                    score = score + (-n);
+                }
+                lua_pop(L, 1);
+            }
+            lua_settop(L, SQ);
+            lua_pop(L, 1);
+            continue;
+        }
+        score = score + pdan;                                /* army sum */
+        if (sp_truthy(L, P, SP_PROMOTE)) {                   /* promotion eval */
+            sp_get(L, SQ, SP_PY);
+            if (sp_eqnum(L, -1, 7)) score = score + 3;
+            else {
+                lua_Number py = sp_arith_num(L, -1, "py");
+                score = score + py * (sp_eqnum(L, TY, 0) ? 1 : 2) / 8;
+            }
+            lua_pop(L, 1);
+        }
+        if (pbad) {                                          /* paint danger */
+            sp_get(L, P, SP_SQ);                             /* osq */
+            int OSQ = lua_gettop(L);
+            sp_set(L, P, SP_SQ, SQ);
+            lua_pushcfunction(L, l_psp_get_range);
+            lua_pushvalue(L, P); lua_pushvalue(L, PM);
+            lua_call(L, 2, 1);
+            if (!lua_toboolean(L, -1)) {
+                lua_pop(L, 1);
+                lua_getglobal(L, "get_range");
+                lua_pushvalue(L, P); lua_pushvalue(L, PM);
+                lua_call(L, 2, 1);
+            }
+            int A = lua_gettop(L);
+            sp_set(L, P, SP_SQ, OSQ);
+            if (lua_istable(L, A)) for (int i = 1;; i++) {
+                lua_rawgeti(L, A, i);
+                if (lua_isnil(L, -1)) { lua_pop(L, 1); break; }
+                sp_get(L, -1, SP_DAN);
+                lua_Number d = sp_arith_num(L, -1, "dan");
+                lua_pop(L, 1);
+                lua_pushnumber(L, d + 1);
+                sp_set(L, -2, SP_DAN, -1);
+                lua_pop(L, 2);
+            }
+            lua_settop(L, TY);
+        }
+        if (st_moat && !sp_truthy(L, P, SP_FLYING) && !sp_eqnum(L, TY, 1)) {   /* moat */
+            sp_get(L, SQ, SP_PY);
+            lua_Number py = sp_arith_num(L, -1, "py");
+            lua_pop(L, 1);
+            lua_Number psd = py > 4 ? 1 : (py < 4 ? -1 : 0);
+            if ((hsd != 0 && psd == -hsd) || (hsd == 0 && st_deep)) score = score + (-pdan);
+        }
+        if (lua_rawequal(L, FROM, P)) {                     /* the piece's own point of view */
+            if (sp_truthy(L, P, SP_FEAR)) {
+                sp_get(L, SQ, SP_WDIST);
+                score = score + sp_arith_num(L, -1, "wdist") * 10;
+                lua_pop(L, 1);
+            }
+            if (sp_truthy(L, P, SP_JESTER) && st_jg) {
+                sp_get(L, SQ, SP_GDIST);
+                lua_Number g = lua_toboolean(L, -1) ? sp_arith_num(L, -1, "gdist") : 0;
+                lua_pop(L, 1);
+                score = score + (-g) * 2;
+            }
+        }
+        if (is_leader) {                                     /* cover */
+            lua_getglobal(L, "bres_2");
+            sp_get(L, HSQ, SP_PX); sp_get(L, HSQ, SP_PY); sp_get(L, SQ, SP_PX); sp_get(L, SQ, SP_PY);
+            lua_call(L, 4, 1);
+            int A = lua_gettop(L);
+            int n = (int)lua_rawlen(L, A);
+            for (int i = 2; i <= n; i++) {
+                lua_getglobal(L, "gsq");
+                lua_rawgeti(L, A, i);
+                sp_get(L, -1, SP_X); sp_get(L, -2, SP_Y); lua_remove(L, -3);
+                lua_call(L, 2, 1);
+                int O = lua_gettop(L);
+                if (lua_toboolean(L, O)) {
+                    sp_get(L, O, SP_P);
+                    if (lua_toboolean(L, -1)) {
+                        sp_get(L, -1, SP_TYPE);
+                        int lt = lua_compare(L, -1, LEADER, LUA_OPEQ);
+                        lua_pop(L, 1);
+                        if (!lt) {
+                            sp_get(L, -1, SP_HP);
+                            lua_Number hp = sp_mmnum(L, -1);
+                            lua_pop(L, 1);
+                            score = score + (3 < hp ? 3 : hp) / 80;
+                        }
+                    }
+                }
+                lua_settop(L, A);
+            }
+            lua_settop(L, TY);
+        }
+        if (sp_truthy(L, P, SP_DGR)) {                       /* seek */
+            sp_get(L, P, SP_DGR);
+            lua_pushvalue(L, SQ);
+            lua_gettable(L, -2);
+            lua_Number v = sp_mmnum(L, -1);
+            lua_pop(L, 2);
+            score = score + (-(6 < v ? 6 : v)) / 8;
+        }
+        sp_get(L, SQ, SP_DDIST);                             /* diag near trg */
+        lua_Number dd = sp_arith_num(L, -1, "ddist");
+        lua_pop(L, 1);
+        score = score + (lua_Number)1 / (dd + 20);
+        if (sp_truthy(L, SQ, SP_WAYPOINT) && sp_truthy(L, P, SP_INVESTIGATE)) score = score + 2;   /* inquisition */
+        if (is_leader && doubt) {                            /* doubt (disguise) */
+            sp_get(L, SQ, SP_DOUBT);
+            lua_Number d = lua_toboolean(L, -1) ? sp_arith_num(L, -1, "doubt_dist") : 0;
+            lua_pop(L, 1);
+            score = score + d;
+        }
+        lua_settop(L, SQ);
+        lua_pop(L, 1);
+    }
+    lua_pushnumber(L, score);
+    sp_set(L, G, SP_SCORE, -1);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 /* ---- score_grid's passes over all squares (the AI scores every candidate move with it) ----
    (grid.dangers is not filled: see below)
    psp_sg_begin(squares): sq.op=sq.p, sq.dan=0 for every square (the Lua does the two in separate passes, around
@@ -1485,6 +1738,28 @@ static int l_psp_loading(lua_State *L) { plat_loading(lua_toboolean(L, 1) || lua
 static int l_psp_trace(lua_State *L) { host_trace("lua %s", luaL_optstring(L, 1, "")); return 0; }
 static int l_psp_us(lua_State *L) { lua_pushnumber(L, (lua_Number)plat_ticks_us()); return 1; }
 
+/* psp_need_fields(t): the fields of t whose key is a string containing "need", as a flat list k1, v1, k2, v2 ... in
+   pairs order (lua_next = pairs without __pairs). is_card_available walks every field of every pool card through
+   parse_effect and acts only where targets.need is set, which needs a "need" token in the key: it now walks these. */
+static int l_psp_need_fields(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_settop(L, 1);
+    int out = 0, n = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 1)) {
+        if (lua_type(L, -2) == LUA_TSTRING && strstr(lua_tostring(L, -2), "need")) {
+            if (!out) { lua_createtable(L, 4, 0); lua_insert(L, 2); out = 2; }
+            lua_pushvalue(L, -2);
+            lua_rawseti(L, out, ++n);
+            lua_rawseti(L, out, ++n);   /* pops the value */
+        } else lua_pop(L, 1);
+    }
+    if (!out) lua_createtable(L, 0, 0);
+    else lua_settop(L, 2);
+    return 1;
+}
+
 /* psp_entity_fns() -> upe, dre bound to the globals table */
 static int l_psp_entity_fns(lua_State *L)
 {
@@ -1515,9 +1790,9 @@ static int l_syslang(lua_State *L)
 void api_port_register(lua_State *L)
 {
     static const luaL_Reg fns[] = {{"psp_pal_rst", l_psp_pal_rst}, {"psp_counters", l_psp_counters},
-                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_gsa", l_psp_gsa}, {"psp_sq_hide", l_psp_sq_hide}, {"psp_blend_light", l_psp_blend_light}, {"psp_min", l_psp_min}, {"psp_max", l_psp_max}, {"psp_mid", l_psp_mid}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
+                                   {"psp_all", l_all}, {"psp_foreach", l_foreach}, {"psp_add", l_add}, {"psp_zmove", l_psp_zmove}, {"psp_hdist", l_psp_hdist}, {"quit", l_quit}, {"psp_srand", l_psp_srand}, {"psp_rnd", l_psp_rnd}, {"psp_irnd", l_psp_irnd}, {"psp_init_rng", l_psp_init_rng}, {"psp_buckets", l_psp_buckets}, {"psp_get_range", l_psp_get_range}, {"psp_gsa", l_psp_gsa}, {"psp_sq_hide", l_psp_sq_hide}, {"psp_blend_light", l_psp_blend_light}, {"psp_min", l_psp_min}, {"psp_max", l_psp_max}, {"psp_mid", l_psp_mid}, {"psp_sg_begin", l_psp_sg_begin}, {"psp_sg_pieces", l_psp_sg_pieces}, {"psp_sg_end", l_psp_sg_end}, {"psp_board_cache", l_psp_board_cache}, {"psp_fast_palrst", l_psp_fast_palrst},
                                    {"psp_del", l_del}, {"psp_entity_fns", l_psp_entity_fns},
-                                   {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split},
+                                   {"psp_us", l_psp_us}, {"psp_trace", l_psp_trace}, {"psp_loading", l_psp_loading}, {"psp_track", l_psp_track}, {"psp_split", l_split}, {"psp_need_fields", l_psp_need_fields},
                                    {"psp_match_kdp", l_match_kdp}, {"psp_has_file", l_psp_has_file}, {NULL, NULL}};
     (void)L;
     host_register(fns);

@@ -17,6 +17,7 @@ void host_api_report(int frames);
 
 /* registration helper for API modules: overrides stubs */
 void host_register(const luaL_Reg *fns);
+int host_rec_active(void);   /* HUD draw-call recording on (natives that bypass recorded calls must not run) */
 
 /* modules */
 void api_misc_register(lua_State *L);

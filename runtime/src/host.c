@@ -130,7 +130,7 @@ static const char *const REC_NAMES[] = {
     "camera", "tcamera", "clip", "color", "pal", "palt", "palette", "blend", "fillp", "sfillp", "cls", "pset", "line",
     "rect", "rectfill", "circ", "circfill", "rrect", "rrectfill", "tri", "trifill", "oval", "ovalfill", "psp_half",
     "target", "spritesheet", "spr", "sspr", "aspr", "asspr", "sset", "print", "print_col", "bprint", "bprint_col",
-    "font", "psp_pal_rst", NULL};
+    "font", "psp_pal_rst", "psp_sfillp_rst", NULL};
 #define REC_MAX 2048
 #define RARG_MAX 12288
 typedef struct { lua_CFunction f; uint16_t a0, n; } RecCall;
@@ -176,6 +176,7 @@ static int rec_wrap(lua_State *L)
     if (g_rec_on) rec_push(L, f);
     return f(L);
 }
+int host_rec_active(void) { return g_rec_on; }   /* a HUD recording is running */
 static int rec_listed(const char *name)
 {
     for (int i = 0; REC_NAMES[i]; i++) if (!strcmp(REC_NAMES[i], name)) return 1;
@@ -462,6 +463,13 @@ static int load_vfs_chunk(lua_State *L, const char *name)
     if (!src) src = vfs_read_root(name, &n);
     if (!src) return luaL_error(L, "require failed: cannot find '%s'", name);
     src = apply_src_patches(L, name, src, &n);
+#ifndef __PSP__
+    if (getenv("SUGAR_DUMPSRC")) {   /* write the patched sources (line numbers of --luaprof) */
+        char dp[600]; const char *b = strrchr(name, '/');
+        snprintf(dp, sizeof dp, "%s/%s", getenv("SUGAR_DUMPSRC"), b ? b + 1 : name);
+        FILE *df = fopen(dp, "wb"); if (df) { fwrite(src, 1, n, df); fclose(df); }
+    }
+#endif
     char chunk[300];
     snprintf(chunk, sizeof chunk, "@%s", name);
     int r = bc_cache_load(L, name, src, n, chunk);

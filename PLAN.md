@@ -96,6 +96,22 @@ Build and run (game files are the user's own, in `game/`: data.sgr, shotgun_king
   codex detail panel sits far from the cursor (nub to see it); charnier hub/shop and endings not yet checked
   in the panned view.
 
+## Speed pass (2026-12-13)
+Measured with bot play in PPSSPP (PSP-1000 config): `tools/test/autoplay.lua` + `start_lvl5.lua`, args
+`--fixedseed --frameskip 0 --virtclock`; `tools/test/fn_timing.lua` times named functions per slow update.
+- Level start (card pick + stack rebuild): 1.0-2.5 s -> 0.44-0.57 s. build_stack parses every card field once per
+  rebuild (psp_setup_cache) instead of once per piece; pick() compiles card needs once; is_card_available walks only
+  "need" fields (psp_need_fields). Picks and stacks checked identical (110 picks, ~120 stack builds).
+- Enemy turn: score_grid's piece loop native (psp_sg_pieces); ~5-15% off turn hitches. Scores equal to the Lua
+  (pairs order over table keys makes last-bit float differences between any two runs, also before).
+- Board draw avg 11.6 -> 10.1 ms: draw-call coordinates floored without the double round trip (3 soft-float calls
+  each), piece/particle shadows (shpr) and sfillp_rst native. Frames pixel-identical to the unpatched Lua.
+- Leaks: none. 40k desktop frames: live Lua 2.9-3.3 MB after full GC; 27.6k PSP frames: live Lua 1.9-2.1 MB,
+  C heap 12.8-14.8 MB in a flat 15.2-15.4 MB arena (`--memlog N` prints live KB after a full GC every N frames).
+- Tried, no gain: -O3 for Lua, gcpause 250, Lua 5.2 generational GC.
+- Left: turn hitches ~50-180 ms are spread over the AI (get_range ~45 us a call, ~400 calls a turn), play() setup
+  (~22 ms: buttons per square, init_safe_mode); dr_piece ~300 us a piece; GC full cycles ~20-70 ms.
+
 ## Known limits / risks
 - 95 MB unpacked (76 MB audio, 16 MB CJK fonts, gfx only 164 KB) vs 64 MB RAM -> stream music, compress sfx (ADPCM/VAG), pre-bake Latin font atlases, CJK optional.
 - Controls: gamepad path exists in Lua; only glyph/button-count mapping (PSP has no L2/R2/L3/R3, 1 stick).
