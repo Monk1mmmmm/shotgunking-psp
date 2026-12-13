@@ -71,7 +71,10 @@ int main(int argc, char **argv)
         size_t n = fread(extra, 1, sizeof extra - 1, af);
         fclose(af);
         extra[n] = 0;
-        for (char *t = strtok(extra, " \t\r\n"); t && argc < 31; t = strtok(NULL, " \t\r\n")) psp_argv[argc++] = t;
+        for (char *t = strtok(extra, " \t\r\n"); t && argc < 31; t = strtok(NULL, " \t\r\n")) {
+            if (!strncmp(t, "clock=", 6)) { plat_psp_clock_opt(t + 6); continue; }   /* clock=keep|222|266|300|333 */
+            psp_argv[argc++] = t;
+        }
     }
     argv = psp_argv;
     log_open(argc, argv);
@@ -123,7 +126,7 @@ int main(int argc, char **argv)
 #else
     audio_init(48000);
 #endif
-    if (host_init(argc, argv)) { plat_fatal("boot failed (see stderr)"); return 1; }
+    if (host_init(argc, argv)) { plat_fatal("boot failed"); return 1; }
     fprintf(stderr, "[perf] host_init done at %u ms\n", (unsigned)plat_ticks());
 #ifdef __PSP__
     fprintf(stderr, "[perf] kernel free %d KB (max block %d KB)\n", (int)(sceKernelTotalFreeMemSize() >> 10), (int)(sceKernelMaxFreeMemSize() >> 10));
@@ -161,7 +164,7 @@ int main(int argc, char **argv)
         plat_poll();
         input_frame_update();
         int ukb0 = g_perf ? lua_gc(G_L, LUA_GCCOUNT, 0) : 0;
-        if (host_call_global("_update")) { plat_fatal("Lua error in _update (see stderr)"); return 1; }
+        if (host_call_global("_update")) { plat_fatal("Lua error in _update"); return 1; }
         uint32_t t1 = plat_ticks();
         if (g_perf && t1 - t0 > (uint32_t)g_slowms) fprintf(stderr, "[perf] slow update f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t1 - t0), ukb0, lua_gc(G_L, LUA_GCCOUNT, 0));
         if (t1 - t0 > umax) umax = t1 - t0;
@@ -181,7 +184,7 @@ int main(int argc, char **argv)
         int kb0 = g_perf ? lua_gc(G_L, LUA_GCCOUNT, 0) : 0;
         { extern unsigned g_draw_seq; g_draw_seq++; }
         g_prof_phase = 2;
-        if (host_call_global("_draw")) { plat_fatal("Lua error in _draw (see stderr)"); return 1; }
+        if (host_call_global("_draw")) { plat_fatal("Lua error in _draw"); return 1; }
         uint32_t t2 = plat_ticks();
         if (g_perf && t2 - t1 > (uint32_t)g_slowms) fprintf(stderr, "[perf] slow draw f%d: %u ms, lua %d -> %d KB\n", f, (unsigned)(t2 - t1), kb0, lua_gc(G_L, LUA_GCCOUNT, 0));
         if (g_trace_left > 0) host_trace("f%d present", f);
@@ -197,6 +200,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "[perf] f%d avg ms: update %.1f draw %.1f present %.1f | drawn %d/%d | worst %u (update %u) | lua %d KB\n",
                     f + 1, pu / (double)(f + 1 - last_rep), pd / (double)(ndraw ? ndraw : 1), pp / (double)(ndraw ? ndraw : 1), ndraw, f + 1 - last_rep,
                     (unsigned)pmax, (unsigned)umax, lua_gc(G_L, LUA_GCCOUNT, 0));
+#ifdef __PSP__
+            plat_psp_clock_check();
+#endif
             if (g_logging) {
                 unsigned gw, gus;
                 plat_gpu_stats(&gw, &gus);

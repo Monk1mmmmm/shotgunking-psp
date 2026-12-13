@@ -316,6 +316,16 @@ static int msgh(lua_State *L)
 
 char host_last_error[1024];
 
+/* a boot error: to stderr, and kept for plat_fatal (error.txt / PSP screen), since hardware has no stderr without --log */
+static void host_err(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(host_last_error, sizeof host_last_error, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "%s\n", host_last_error);
+}
+
 /* --trace: crash breadcrumbs for hardware (no debugger there). Each line is appended to trace.txt and the file
    closed again, so it survives a hard freeze. Lines are only written for a while after a screen or music change. */
 int g_trace, g_trace_left;
@@ -506,7 +516,7 @@ static int l_require(lua_State *L)
 static int run_host_file(lua_State *L, const char *path)
 {
     if (luaL_loadfile(L, path)) {
-        fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
+        host_err("[lua error] %s", lua_tostring(L, -1));
         lua_pop(L, 1);
         return -1;
     }
@@ -517,7 +527,7 @@ static int run_host_file(lua_State *L, const char *path)
 static int run_patch_file(lua_State *L, const char *path)
 {
     if (luaL_loadfile(L, path)) {
-        fprintf(stderr, "[lua error] %s\n", lua_tostring(L, -1));
+        host_err("[lua error] %s", lua_tostring(L, -1));
         lua_pop(L, 1);
         return -1;
     }
@@ -534,7 +544,11 @@ static void register_natives(lua_State *L, int nargs_start, int argc, char **arg
 static int run_prelude_dir(lua_State *L, const char *dir, int nargs_start, int argc, char **argv)
 {
     DIR *d = opendir(dir);
-    if (!d) { fprintf(stderr, "[host] no prelude dir %s\n", dir); return -1; }
+    if (!d) {
+        host_err("[host] no prelude dir %s\nThe game folder is incomplete: copy the whole PSP/GAME/SHOTGUNKING folder "
+                 "made by tools/package_psp.py (extracted/exe_lua, extracted/builtin_fonts, lang/).", dir);
+        return -1;
+    }
     char *names[64]; int n = 0;
     struct dirent *e;
     while ((e = readdir(d)) && n < 64) {
@@ -722,7 +736,7 @@ int host_init(int argc, char **argv)
     /* final engine chunk (system.md 1.2.6) */
     if (luaL_dostring(L, "init_rng() init_rng=nil _S={} _O={} for k,v in pairs(_G) do "
                          "if sub(k,1,3)=='_o_' then _O[sub(k,4)]=v _G[k]=nil else _S[k]=v end end")) {
-        fprintf(stderr, "[lua error] final chunk: %s\n", lua_tostring(L, -1));
+        host_err("[lua error] final chunk: %s", lua_tostring(L, -1));
         return -1;
     }
     lua_newtable(L);

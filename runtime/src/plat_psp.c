@@ -81,6 +81,51 @@ static int audio_thread(SceSize args, void *argp)
     return 0;
 }
 
+/* CPU clock (untested on real hardware). Auto: raise to 333/333/166 only when the clock we start at is lower, so a
+   clock that a CFW or plugin set higher is never lowered. args.txt "clock=keep" leaves it alone; "clock=222|266|300|333"
+   sets that value with bus = CPU/2. Before/after values go to the log (args.txt --log FILE), so a hardware log shows
+   whether ARK's own clock setting overrides ours. */
+static const char *g_clock_opt;
+static int g_clock_logged;
+void plat_psp_clock_opt(const char *v) { g_clock_opt = v; }
+static void clock_setup(void)
+{
+    int cpu0 = scePowerGetCpuClockFrequencyInt(), bus0 = scePowerGetBusClockFrequencyInt();
+    fprintf(stderr, "[clock] at start: cpu %d MHz, bus %d MHz (option: %s)\n", cpu0, bus0, g_clock_opt ? g_clock_opt : "auto");
+    g_clock_logged = cpu0;
+    int want = 333;
+    if (g_clock_opt && !strcmp(g_clock_opt, "keep")) {
+        fprintf(stderr, "[clock] clock=keep: left alone\n");
+        return;
+    }
+    if (g_clock_opt) {
+        int v = atoi(g_clock_opt);
+        if (v == 222 || v == 266 || v == 300 || v == 333) want = v;
+        else {
+            fprintf(stderr, "[clock] unknown clock=%s (use keep, 222, 266, 300 or 333): using auto\n", g_clock_opt);
+            g_clock_opt = NULL;
+        }
+    }
+    if (!g_clock_opt && cpu0 >= want - 2) {   /* some firmwares read 333 back as 332 */
+        fprintf(stderr, "[clock] already %d MHz (>= %d): left alone\n", cpu0, want);
+        return;
+    }
+    int r = scePowerSetClockFrequency(want, want, want / 2);
+    int cpu1 = scePowerGetCpuClockFrequencyInt(), bus1 = scePowerGetBusClockFrequencyInt();
+    fprintf(stderr, "[clock] set %d/%d/%d -> result 0x%08x; now cpu %d MHz, bus %d MHz%s\n", want, want, want / 2, (unsigned)r,
+            cpu1, bus1, cpu1 < want - 2 || cpu1 > want + 2 ? " (NOT what we asked: something else controls the clock)" : "");
+    g_clock_logged = cpu1;
+}
+/* --perf reports: log the clock again whenever it differs from the last logged value (a plugin changing it later) */
+void plat_psp_clock_check(void)
+{
+    int cpu = scePowerGetCpuClockFrequencyInt();
+    if (cpu != g_clock_logged) {
+        fprintf(stderr, "[clock] changed: cpu %d MHz, bus %d MHz (was %d)\n", cpu, scePowerGetBusClockFrequencyInt(), g_clock_logged);
+        g_clock_logged = cpu;
+    }
+}
+
 static int g_inited;
 static void plat_init(void)
 {
@@ -91,7 +136,7 @@ static void plat_init(void)
     pspSdkDisableFPUExceptions();
     int th = sceKernelCreateThread("cb", cb_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
     if (th >= 0) sceKernelStartThread(th, 0, NULL);
-    scePowerSetClockFrequency(333, 333, 166);
+    clock_setup();   /* before the audio thread starts */
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
     g_audch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, AUD_SAMPLES, PSP_AUDIO_FORMAT_STEREO);
@@ -793,6 +838,7 @@ void plat_fatal(const char *msg)
     plat_init();
     if (g_gu) { sceGuDisplay(GU_FALSE); sceGuTerm(); g_gu = 0; }
     fprintf(stderr, "error: %s\n", msg);
+    fflush(stderr);   /* --log file: plat_shutdown exits without flushing */
     /* the user has no stderr on hardware: keep the error next to the EBOOT and show it */
     FILE *lf = fopen("error.txt", "w");
     if (lf) { fprintf(lf, "%s\n%s\n", msg, host_last_error); fclose(lf); }
