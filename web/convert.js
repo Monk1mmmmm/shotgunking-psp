@@ -107,6 +107,17 @@ function builtinFonts(exe) {
 }
 
 /* ---------------------------------------------------------------- data.pak (package_psp.py write_pak) */
+// ATRAC3 music (an RIFF under the track's .ogg name): [samples, 44100 | channels << 24 | 1 << 30], bit 30 tells the
+// runtime (runtime/src/audio.c) it is ATRAC3. As package_psp.py at3_info.
+function at3Info(d) {
+  const c = riffChunks(d.subarray(0, Math.min(d.length, 4096)));
+  if (!c.fact || !c["fmt "]) return [0, 0];
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  const ch = v.getUint16(c["fmt "][0] + 2, true), rate = v.getUint32(c["fmt "][0] + 4, true);
+  return [v.getUint32(c.fact[0], true), (rate | (ch << 24) | (1 << 30)) >>> 0];
+}
+const isRiff = (d) => d.length >= 4 && d[0] === 0x52 && d[1] === 0x49 && d[2] === 0x46 && d[3] === 0x46;
+
 function oggInfo(d) {
   let last = -1;
   for (let i = d.length - 4; i >= 0; i--) {
@@ -135,7 +146,7 @@ function writePak(files) {
   let p = 8, off = (indexSize + 63) & ~63;
   const parts = [idx, new Uint8Array(off - indexSize)];
   for (const f of list) {
-    const [x0, x1] = f.name.toLowerCase().endsWith(".ogg") ? oggInfo(f.data) : [0, 0];
+    const [x0, x1] = f.name.toLowerCase().endsWith(".ogg") ? (isRiff(f.data) ? at3Info(f.data) : oggInfo(f.data)) : [0, 0];
     v.setUint16(p, f.nb.length, true);
     idx.set(f.nb, p + 2);
     p += 2 + f.nb.length;
@@ -229,9 +240,11 @@ function riffChunks(b) {
   return out;
 }
 
-// atracdenc's RIFF -> what the XMB plays: fact = (samples, encoder delay >= 2048) and a WAV "smpl" chunk with one
-// loop over the whole clip (the XMB stays silent without it). Same as ftl-psp tools/pbp_art.py finish_snd0.
-export function finishSnd0(data) {
+// atracdenc's RIFF -> what sceAtrac plays: fact = (samples, encoder delay >= 2048); with loop, a WAV "smpl" chunk
+// with one loop over the whole clip (the XMB stays silent without it). Same as package_psp.py finish_at3 and ftl-psp
+// tools/pbp_art.py finish_snd0. In-game music needs no smpl chunk: the runtime loops it.
+export function finishSnd0(data) { return finishAt3(data, true); }
+export function finishAt3(data, loop) {
   const c = riffChunks(data);
   if (!c["fmt "] || !c.fact || !c.data) throw new Error("ATRAC3 RIFF lacks fmt/fact/data");
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -244,6 +257,11 @@ export function finishSnd0(data) {
   if (c.smpl) return data;
   const delay = Math.max(2048, v.getUint32(fo + 4, true));
   const total = Math.floor(c.data[1] / align) * 1024 - delay - 69;   // 1024 samples per LP2 frame
+  if (!loop) {
+    const out = data.slice(), ov = new DataView(out.buffer);
+    ov.setUint32(fo, total, true); ov.setUint32(fo + 4, delay, true);
+    return out;
+  }
   const out = new Uint8Array(data.length + 8 + 60), ov = new DataView(out.buffer);
   const at = fo + fl + (fl & 1);
   out.set(data.subarray(0, at), 0);
@@ -261,7 +279,7 @@ export function finishSnd0(data) {
 /* ---------------------------------------------------------------- main */
 export async function convert(inp, opts) {
   const log = opts.log || (() => {}), progress = opts.progress || (() => {});
-  const musicRate = opts.musicRate || 32000, musicQ = opts.musicQ ?? 2;
+  const musicRate = opts.musicRate || 32000, musicQ = opts.musicQ ?? 2, atrac = (opts.music || "at3") === "at3";
   const out = [];
   const add = (name, data) => out.push({ name: GAME_DIR + name, data });
 
@@ -323,7 +341,8 @@ export async function convert(inp, opts) {
       `music ${sec["SND0.AT3"].size ? "yes" : "no"}`);
   }
 
-  // audio (package_psp.py): sfx -> IMA ADPCM, music -> 32 kHz Vorbis; CJK fonts only on request
+  // audio (package_psp.py): sfx -> IMA ADPCM, music -> ATRAC3 LP2 (decoded by the PSP's Media Engine; opts.music
+  // "vorbis": 32 kHz Vorbis, decoded by the CPU); CJK fonts only on request
   const fonts = [], jobs = [];
   for (const [path, d] of [...data]) {
     const slash = path.lastIndexOf("/"), dir = slash < 0 ? "" : path.slice(0, slash), f = path.slice(slash + 1);
@@ -342,7 +361,8 @@ export async function convert(inp, opts) {
   await Promise.all(jobs.map(async (path) => {
     const src = data.get(path), wav = path.toLowerCase().endsWith(".wav");
     const res = wav ? await opts.audio("sfx", path, src, [])
-      : await opts.audio("music", path, src, [musicRate, musicQ]);
+      : atrac ? finishAt3(await opts.audio("atrac3", path, await opts.audio("track", path, src, []), []), false)
+        : await opts.audio("music", path, src, [musicRate, musicQ]);
     data.set(path, res);
     progress("audio", ++done, jobs.length);
   }));

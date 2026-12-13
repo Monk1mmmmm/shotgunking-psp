@@ -1,7 +1,7 @@
 // Audio worker of the browser converter: runs the WebAssembly builds of web/native/skaudio.c and atracdenc on one
 // file at a time. The page keeps a pool of these (one per CPU core). Also imported by web/test_node.mjs, which
 // calls runAudio() directly.
-//   in:  {id, op: "sfx" | "music" | "clip" | "atrac3", name, bytes: Uint8Array, args: []}
+//   in:  {id, op: "sfx" | "music" | "clip" | "track" | "atrac3", name, bytes: Uint8Array, args: []}
 //   out: {id, bytes: Uint8Array} | {id, error: string}
 import SkAudio from "./wasm/skaudio.mjs";
 import AtracDEnc from "./wasm/atracdenc.mjs";
@@ -20,7 +20,7 @@ export async function runAudio(op, bytes, args) {
     return a.FS.readFile("/out.at3");
   }
   sk = sk || (await SkAudio({ ...capture }));
-  const ext = op === "sfx" ? ".wav" : ".ogg", outExt = op === "clip" || op === "sfx" ? ".wav" : ".ogg";
+  const ext = op === "sfx" ? ".wav" : ".ogg", outExt = op === "clip" || op === "track" || op === "sfx" ? ".wav" : ".ogg";
   sk.FS.writeFile("/in" + ext, bytes);
   try {
     const rc = sk.callMain([op, "/in" + ext, "/out" + outExt, ...args.map(String)]);
