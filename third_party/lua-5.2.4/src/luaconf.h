@@ -466,10 +466,35 @@
 @@ The luai_num* macros define the primitive operations over numbers.
 */
 
+/*
+@@ luai_floor / luai_sqrt: floor and square root of a lua_Number.
+** Sugar (PSP): the Allegrex FPU does both in hardware (floor.w.s + cvt.s.w, sqrt.s), while newlib's floorf and
+** sqrtf are software routines. Results are the same bit for bit: whole floats (|x| >= 2^23), inf and NaN pass
+** through unchanged, -0 stays -0, and sqrt.s is correctly rounded like sqrtf.
+*/
+#if defined(SUGAR_LUA_FLOAT) && (defined(__psp__) || defined(__mips__))
+static __inline__ float sugar_floorf (float x) {
+  float r = x;
+  if (!(__builtin_fabsf(x) < 8388608.0f)) return x;
+  __asm__ ("floor.w.s %0, %0\n\tcvt.s.w %0, %0" : "+f"(r));
+  return (r == 0.0f) ? x * 0.0f : r;  /* floor(-0) = -0; floor(0 < x < 1) = +0 */
+}
+static __inline__ float sugar_sqrtf (float x) {
+  float r;
+  __asm__ ("sqrt.s %0, %1" : "=f"(r) : "f"(x));
+  return r;
+}
+#define luai_floor(x)		sugar_floorf(x)
+#define luai_sqrt(x)		sugar_sqrtf(x)
+#else
+#define luai_floor(x)		l_mathop(floor)(x)
+#define luai_sqrt(x)		l_mathop(sqrt)(x)
+#endif
+
 /* the following operations need the math library */
 #if defined(lobject_c) || defined(lvm_c)
 #include <math.h>
-#define luai_nummod(L,a,b)	((a) - l_mathop(floor)((a)/(b))*(b))
+#define luai_nummod(L,a,b)	((a) - luai_floor((a)/(b))*(b))
 #define luai_numpow(L,a,b)	(l_mathop(pow)(a,b))
 #endif
 
