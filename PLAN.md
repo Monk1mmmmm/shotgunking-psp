@@ -102,7 +102,7 @@ Measured with bot play in PPSSPP (PSP-1000 config): `tools/test/autoplay.lua` + 
 - Level start (card pick + stack rebuild): 1.0-2.5 s -> 0.44-0.57 s. build_stack parses every card field once per
   rebuild (psp_setup_cache) instead of once per piece; pick() compiles card needs once; is_card_available walks only
   "need" fields (psp_need_fields). Picks and stacks checked identical (110 picks, ~120 stack builds).
-- Enemy turn: score_grid's piece loop native (psp_sg_pieces); ~5-15% off turn hitches. Scores equal to the Lua
+- Enemy turn: score_grid's piece loop native (psp_sg_pieces); turn hitches 83 -> 78 ms avg (91 turns). Scores equal to the Lua
   (pairs order over table keys makes last-bit float differences between any two runs, also before).
 - Board draw avg 11.6 -> 10.1 ms: draw-call coordinates floored without the double round trip (3 soft-float calls
   each), piece/particle shadows (shpr) and sfillp_rst native. Frames pixel-identical to the unpatched Lua.
