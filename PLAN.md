@@ -115,6 +115,24 @@ update 4.0 -> 3.6 ms. Frames pixel-identical to main, picks/stacks identical, AI
 - Left: turn hitches ~50-180 ms are spread over the AI (get_range ~45 us a call, ~400 calls a turn), play() setup
   (~22 ms: buttons per square, init_safe_mode); dr_piece ~300 us a piece; GC full cycles ~20-70 ms.
 
+## Speed and correctness pass 3 (2026-12-13)
+PPSSPP PSP-1000, bot play (`--fixedseed --frameskip 0 --virtclock`, frames 2400-21000) against main: update
+2.76 -> 2.11 ms, draw 7.95 -> 6.73 ms, time in slow updates 12.3 -> 8.4 s, worst update 429 -> 344 ms. Frames
+identical to main (desktop double and float dumps 0/152, PSP GE shots 0/31). None of it tried on hardware yet.
+- Lua VM (third_party/lua-5.2.4): table get/set fast paths, computed-goto dispatch, Allegrex floor.w.s / sqrt.s for
+  `%`, math.floor, math.sqrt (same results bit for bit). The VM's float arithmetic was already on the FPU.
+- Float32: rawtime() keeps its seconds on the float build (low 24 bits; it only seeds the RNG).
+  `tools/test/float_check.sh` runs the bot on the double and float desktop builds and reports differing frames and
+  where the RNG logs part: from the punkcake intro (`ti % 0.05 < dt()` lands on other frames in float), and with
+  `--reseed` from table iteration order (pieces spawned in another order). chrono_time counts frames and would stop
+  at 2^24 (77 h of one run).
+- GC: incremental steps in each frame's spare time (`--idlegc 0` turns it off).
+- GE: fill patterns are one GU_REPEAT 8x8 texture quad per span. ~1 GE sync per board frame remains, from pixel
+  reads (pget in shadows, blend-table lights): read-modify-write needs the GE's result.
+- Music: ATRAC3 LP2 (atracdenc, package_psp.py `--music at3` default when on PATH, and the web converter) decoded by
+  sceAtrac; the audio thread decodes ahead outside the audio lock (runtime/src/music_at3.c). Mixer 119 -> 62 ms/s.
+  Pack 29 -> 41 MB.
+
 ## Known limits / risks
 - 95 MB unpacked (76 MB audio, 16 MB CJK fonts, gfx only 164 KB) vs 64 MB RAM -> stream music, compress sfx (ADPCM/VAG), pre-bake Latin font atlases, CJK optional.
 - Controls: gamepad path exists in Lua; only glyph/button-count mapping (PSP has no L2/R2/L3/R3, 1 stick).
