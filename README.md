@@ -58,3 +58,15 @@ build/pc/sugar_headless --psp --frames 600 --dump preview --every 60   # screens
 ```
 
 See `PLAN.md` for design notes, status and known limits.
+
+## Releases
+
+`.github/workflows/release.yml` builds the engine `EBOOT.PBP` and publishes it as a GitHub release
+(`shotgunking-psp-engine-<tag>.zip`, never game data). Start it either way:
+
+- push a tag: `git tag v0.4.0 && git push origin v0.4.0`;
+- or Actions -> release -> Run workflow, pick the branch and type the tag (the tag is made on that branch).
+
+The release text is a standard intro plus `docs/releases/<tag>.md` if it exists (its first `# ` line becomes the
+release title), otherwise the commit subjects since the previous tag. Write that file before tagging.
+If the release already exists, the workflow only replaces its zip.

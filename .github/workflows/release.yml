@@ -1,0 +1,83 @@
+# Builds the PSP engine (EBOOT.PBP) on GitHub's machines and publishes it as a GitHub release.
+# Runs when a tag v* is pushed (git tag v0.4.0 && git push origin v0.4.0), or by hand from the Actions tab
+# ("Run workflow", give the tag): that builds the chosen branch and creates the tag on it.
+# Release text: a standard intro, then docs/releases/<tag>.md if it exists (a first line "# Title" becomes the
+# release title), else the commit subjects since the
+# previous tag. The release never holds game data: players build the game folder from their own copy (README).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag, e.g. v0.4.0. Made on the chosen branch if it does not exist."
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  TAG_IN: ${{ github.event_name == 'push' && github.ref_name || github.event.inputs.tag }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag
+        run: |
+          t="v${TAG_IN#v}"
+          echo "$t" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$' || { echo "bad tag: $TAG_IN"; exit 1; }
+          echo "TAG=$t" >> "$GITHUB_ENV"
+      - name: pspdev toolchain
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/pspdev.tar.gz" \
+            https://github.com/pspdev/pspdev/releases/latest/download/pspdev-ubuntu-latest-x86_64.tar.gz
+          tar xzf "$RUNNER_TEMP/pspdev.tar.gz" -C "$RUNNER_TEMP"
+      - name: PSP build (EBOOT.PBP, no game data)
+        run: |
+          export PSPDEV="$RUNNER_TEMP/pspdev" PATH="$RUNNER_TEMP/pspdev/bin:$PATH"
+          psp-cmake -B build/psp runtime
+          cmake --build build/psp -j4
+      - name: Zip
+        run: |
+          mkdir -p dist
+          cp build/psp/EBOOT.PBP dist/
+          (cd dist && zip -9 "shotgunking-psp-engine-$TAG.zip" EBOOT.PBP && rm EBOOT.PBP)
+          sha256sum build/psp/EBOOT.PBP
+      - name: Notes
+        run: |
+          prev=$(git describe --tags --abbrev=0 --exclude "$TAG" HEAD 2>/dev/null || true)
+          {
+            echo "Shotgun King on PSP via a reimplemented Sugar runtime. **No game files are included**: you need your own copy of *Shotgun King: The Final Checkmate* (Steam). Build the memory-stick folder with \`tools/prepare_game.py\` and \`tools/package_psp.py\` from this tag's source, or with the browser converter in \`web/\` (see README)."
+            echo
+            echo "The attached zip has only the engine \`EBOOT.PBP\`, built from this tag (${GITHUB_SHA::7}); put it at \`build/psp/EBOOT.PBP\` to skip compiling. It does not replace a full game folder: use it with a folder built by \`package_psp.py\` from this tag."
+            echo
+            if [ -f "docs/releases/$TAG.md" ]; then
+              sed '1{/^# /d}' "docs/releases/$TAG.md" | sed '/./,$!d'   # first "# " line is the title
+            elif [ -n "$prev" ]; then
+              echo "### Changes since $prev"
+              git log --no-merges --format='- %s' "$prev..HEAD" | cut -c1-400
+            fi
+          } > notes.md
+          title="$TAG"
+          [ -f "docs/releases/$TAG.md" ] && title=$(sed -n '1s/^# //p' "docs/releases/$TAG.md") && [ -n "$title" ] || title="$TAG"
+          echo "TITLE=$title" >> "$GITHUB_ENV"
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md
+          fi
