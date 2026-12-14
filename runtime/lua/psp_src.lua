@@ -86,7 +86,9 @@ return {
     new = '\t\t\tlocal cx, cy = PSP and 187 or 244, PSP and 112 or 116\n'
        .. '\t\t\trectfill(cx-w/2-3,cy-2,cx+w/2+3,cy+6,1)\n\t\t\tlprint(txt,cx-w/2,cy,5)' },
   { file = "code/menu.lua", layout = true,
-    old = 'lprint(s,1,1,2)', new = 'lprint(s,PSP and 22 or 1,PSP and 2 or 1,2)' },
+    old = 'lprint(s,1,1,2)',
+    -- (hidden while the credits panel is open: its left edge cut through this line)
+    new = 'if not (PSP and psp_credits and not psp_credits.dead) then lprint(s,PSP and 22 or 1,PSP and 2 or 1,2) end' },
   { file = "code/menu.lua", layout = true,
     old = 'local discord=mk_but(1, 9,', new = 'local discord=mk_but(PSP and -999 or 1, 9,' },
   -- title menu grid (3 per row): left/right step one item, up/down a row
@@ -102,9 +104,16 @@ return {
     old = '\tlocal bx=240\n', new = '\tlocal bx=PSP and 186 or 240\n' },
   { file = "code/menu.lua", layout = true,
     old = '\tlocal y=(MCH-th)/2\n\tlocal wt=0\n\tfor e in all(elements) do\n\t\te.y=y+MCH\n',
-    new = '\tif PSP then th = psp_rank_layout(elements, ec) end\n'
+    new = '\tif PSP then th, ec = psp_rank_layout(elements, ec) end\n'
        .. '\tlocal y=((PSP and 136 or MCH)-th)/2\n\tlocal wt=0\n\tfor e in all(elements) do\n'
-       .. '\t\tif e.psp_side then y=y-e.ph-ec end\n\t\te.y=y+MCH\n' },
+       .. '\t\tif e.psp_side then y=y-e.ph-ec end\n\t\tlocal psp_y0=y if e.psp_free then y=e.psp_free end\n\t\te.y=y+MCH\n' },
+  -- ... the speedrun best time (psp_free) is placed on its own, outside the column (psp_rank_layout)
+  { file = "code/menu.lua", layout = true,
+    old = '\t\ty=y+e.ph+ec\n', new = '\t\tif PSP and e.psp_free then y=psp_y0 else y=y+e.ph+ec end\n' },
+  -- speedrun chrono: the screen's bottom right corner is the right column's footer (wrapped messages, blade
+  -- prompt), which it covered. On the PSP it sits centred in the column's free band between souls and FLOOR (y 93).
+  { file = "code.lua", layout = true,
+    old = 'local x,y=MCW-cw-1,MCH-ch-1', new = 'local x,y=MCW-cw-1,MCH-ch-1 if PSP then x,y=212-flr(cw/2),93 end' },
   -- board 4 px higher than the desktop's (MCH-h)/2+4 so the whole board and its bottom band fit 136 px
   { file = "code.lua", layout = true, all = true,
     old = 'board_y=(MCH-ymax*SQ)/2+4--+8', new = 'board_y=(MCH-ymax*SQ)/2+(PSP and 0 or 4)--+8' },
@@ -114,7 +123,7 @@ return {
     new = 'if PSP then mvt(sl,psp_soul_pos(i,#souls)) else mvt(sl,sl.x,board.y+ymax*8+i*32-#souls*16,30) end' },
   -- credits: panel centred in the title window (x 20..260) instead of the 320-wide screen's right half
   { file = "code/menu.lua", layout = true,
-    old = '\tlocal e=mke(0,230,14)\n', new = '\tlocal e=mke(0,PSP and 140 or 230,14)\n' },
+    old = '\tlocal e=mke(0,230,14)\n', new = '\tlocal e=mke(0,PSP and 140 or 230,14)\n\tif PSP then psp_credits=e end\n' },
   { file = "code/menu.lua", layout = true, all = true,
     old = '(MCW/2-10)+(MCW/2-w)/2', new = '(PSP and 60 or MCW/2-10)+(MCW/2-w)/2' },
   { file = "code/menu.lua", layout = true,
@@ -471,4 +480,14 @@ return {
   { file = "code/grid.lua",
     old = '\t\t::continue::\n\n\tend\n',
     new = '\t\t::continue::\n\n\tend\n\tend\n' },
+  -- board moves with the D-pad (move_ctrl): with plain king moves each of the 8 directions picks one square
+  -- around the hero. When cards add squares further out (jumps, extra moves), two squares can share a direction
+  -- and only the first one listed could ever be picked, so some highlighted squares were unreachable. Those
+  -- move sets now use the cursor walk (psp.lua psp_move_nav), which reaches every square.
+  { file = "code/gamepad.lua", layout = true,
+    old = '\tif range == 1 then\n',
+    new = '\tif range == 1 and not (PSP and psp_far_moves(moves, hsq)) then\n' },
+  { file = "code/gamepad.lua", layout = true,
+    old = '\t\tlocal bestv\n\t\tfor sq in all(pos) do\n',
+    new = '\t\tlocal bestv\n\t\tif PSP then pos={} best=psp_move_nav(moves,mCursor,dirX,dirY) end\n\t\tfor sq in all(pos) do\n' },
 }

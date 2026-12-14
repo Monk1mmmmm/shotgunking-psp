@@ -895,9 +895,12 @@ void plat_fatal(const char *msg)
     pspDebugScreenSetXY(0, 1);
     pspDebugScreenPrintf("Shotgun King\n\n%s\n\n%.900s\n\nSaved to error.txt. Press X to exit.", msg, host_last_error);
     SceCtrlData c;
+    int up = 0;   /* X is the confirm button: if it is still held from the press that led here, wait for its release
+                     first, or the message closes before it can be read */
     for (int i = 0; i < 6000 && !g_quit; i++) {   /* ~100 s */
         sceCtrlPeekBufferPositive(&c, 1);
-        if (c.Buttons & PSP_CTRL_CROSS) break;
+        if (!(c.Buttons & PSP_CTRL_CROSS)) up = 1;
+        else if (up) break;
         sceDisplayWaitVblankStart();
     }
     plat_shutdown();

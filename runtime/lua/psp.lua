@@ -230,6 +230,40 @@ function psp_snap(buts, sel, dx, dy)
   return best
 end
 
+-- board move cursor (move_ctrl patches, psp_src.lua). psp_far_moves: a move square beyond the 8 around the hero.
+function psp_far_moves(moves, hsq)
+  if not hsq then return false end
+  for sq in all(moves) do
+    if abs(sq.px - hsq.px) > 1 or abs(sq.py - hsq.py) > 1 then return true end
+  end
+  return false
+end
+
+-- The game's own walk (nearest square on the pressed side) left some squares out of reach. Here up/down go to
+-- the nearest row of moves above/below (closest square across in it), left/right to the next square in the same
+-- row, and only when the row has none that way to the nearest square on that side. Rows are visited in order and
+-- each row is walked end to end, so every square can be reached.
+function psp_move_nav(moves, cur, dx, dy)
+  local best, bs, bp
+  if dx ~= 0 then
+    for sq in all(moves) do
+      local d = (sq.x - cur.x) * dx
+      if sq.y == cur.y and d > 0 and (not best or d < bs) then best, bs = sq, d end
+    end
+    if best then return best end
+    for sq in all(moves) do
+      local d, p = (sq.x - cur.x) * dx, abs(sq.y - cur.y)
+      if d > 0 and (not best or d + p < bs or (d + p == bs and p < bp)) then best, bs, bp = sq, d + p, p end
+    end
+  elseif dy ~= 0 then
+    for sq in all(moves) do
+      local d, p = (sq.y - cur.y) * dy, abs(sq.x - cur.x)
+      if d > 0 and (not best or d < bs or (d == bs and p < bp)) then best, bs, bp = sq, d, p end
+    end
+  end
+  return best
+end
+
 -- per-frame inputs for the mk_but patch (psp_src.lua): cursor still and no click -> idle buttons skip frames
 psp_fc, psp_force_aim, psp_still = 0, false, false
 local lmx, lmy, lcm
@@ -454,7 +488,8 @@ function get_disp_stats()
   if m.part == 0 then return {}, -500, 12 end
   local a, r = m.a, {}
   for i = (m.part == 2 and m.rows + 1 or 1), (m.part == 2 and #a or m.rows) do add(r, a[i]) end
-  return r, 77, 12
+  -- 5 rows from y 77 end at 137: the last value was cut by the screen's bottom edge; start 2 px higher then
+  return r, m.rows >= 5 and 75 or 77, 12
 end
 -- The side panels (HUD) redraw at 30 fps (Roman OK'd it, 2026-12-11): every other drawn frame replays the
 -- previous frame's recorded HUD draw calls (psp_hud_play, host.c) instead of running inter.dr's 5 passes
@@ -781,7 +816,10 @@ function init_menu(...)
   if title then title.x = -57 end
   return unpack(r)
 end
--- rank select: the last two elements (Start, Back buttons) side by side; returns the stacked height
+-- rank select: the last two elements (Start, Back buttons) side by side; returns the stacked height and the gap.
+-- The column (ranks 48 + weapons 64 + buttons 12, 6-px gaps) was 136 px: the selected panel's border sat above the
+-- screen. Gaps shrink to 4 px. The speedrun best-time line (first element, 8 px, SET.speedrun) no longer stacks on
+-- top (it pushed Start / Back off the bottom): it sits at the window's top left on a panel-coloured box.
 function psp_rank_layout(el, ec)
   local n = #el
   local st, bk = el[n - 1], el[n]
@@ -789,9 +827,20 @@ function psp_rank_layout(el, ec)
     st.x, bk.x = st.x - 34, bk.x + 34
     bk.psp_side = true
   end
+  local bt = el[1]
+  if bt and not bt.isRankPan and not bt.psp_side and bt.ph == 8 and bt ~= st then
+    bt.psp_free, bt.x = 12, TITLE_PAN_X + 4
+    local d = bt.dr
+    bt.dr = function(e, x, y, ...)
+      local tm = mode.get_best_time and mode.get_best_time() or 0
+      if tm ~= 0 then rectfill(x, y - 3, x + 63, y + 14, 1) end
+      return d(e, x, y, ...)
+    end
+  end
+  ec = min(ec, 4)
   local th = 0
-  for e in all(el) do if not e.psp_side then th = th + e.ph + ec end end
-  return th - ec
+  for e in all(el) do if not (e.psp_side or e.psp_free) then th = th + e.ph + ec end end
+  return th - ec, ec
 end
 
 -- other title menus (play, options...): column at the window's right, description box at its left
